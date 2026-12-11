@@ -6,6 +6,7 @@ import test from "node:test";
 import { sweepRepository } from "../lib/sweep/engine.mjs";
 import { applySweepFixes } from "../lib/sweep/fixer.mjs";
 import { formatHtmlDashboard, formatMarkdownReport, formatTerminalReport } from "../lib/sweep/format.mjs";
+import { discoverProject, formatInitTerminal, writeInitArtifacts } from "../lib/sweep/init.mjs";
 import { compareRatchetBaseline, createRatchetBaseline } from "../lib/sweep/ratchet.mjs";
 import { REGISTRY_SCHEMA, SPEC_SCHEMA } from "../lib/sweep/schema.mjs";
 
@@ -325,5 +326,64 @@ test("sweep v2 Route A: scoped Tailwind adapters, primitive blocking, and strict
     assert.ok(summary.includes("T1:t1.non-canonical-tailwind-token:bg-muted"));
   } finally {
     await rm(repo, { recursive: true, force: true });
+  }
+});
+
+test("sweep init discovers single-app layout, Tailwind v4/scoped config, dark theme, and protects existing files", async () => {
+  const repo = await createTempRepo({
+    "package.json": JSON.stringify({ name: "@acme/web-portal" }),
+    "tailwind.config.ts": `
+      export default {
+        theme: {
+          extend: {
+            backgroundColor: { page: "var(--color-background-page)" },
+            textColor: { primary: "var(--color-text-primary)" },
+          },
+        },
+      };
+    `,
+    "src/styles/tokens.css": `
+      :root {
+        --color-neutral-0: #FFFFFF;
+        --color-neutral-900: #111111;
+        --color-background-page: var(--color-neutral-0);
+        --color-text-primary: var(--color-neutral-900);
+        --color-stroke-primary: rgb(0 0 0 / 8%);
+      }
+      .dark {
+        --color-background-page: var(--color-neutral-900);
+        --color-text-primary: var(--color-neutral-0);
+      }
+    `,
+    "src/pages/home/Home.tsx": `export const Home = () => <div className="bg-page text-primary" />;`,
+    "src/pages/settings/Settings.tsx": `export const Settings = () => <div className="bg-page" />;`,
+    "docs/guide.md": `# Guide`,
+  });
+
+  const outDir = await mkdtemp(path.join(os.tmpdir(), "uitokenforge-init-out-"));
+  try {
+    const discovery = await discoverProject(repo);
+    assert.equal(discovery.profile.project, "web-portal");
+    assert.equal(discovery.profile.layout, "single-app");
+    assert.equal(discovery.profile.tailwind.style, "route-a-scoped");
+    assert.equal(discovery.profile.themes.hasDarkTheme, true);
+    assert.ok(discovery.spec.modules.some((m) => m.name === "src/pages/home"));
+    assert.ok(discovery.spec.modules.some((m) => m.name === "src/pages/settings"));
+    assert.ok(discovery.spec.primitives.includes("--color-neutral-0"));
+    assert.equal(discovery.spec.canonicalTokens["--color-background-page"].property, "background");
+    assert.equal(discovery.spec.canonicalTokens["--color-background-page"].requireDark, true);
+    assert.equal(discovery.spec.canonicalTokens["--color-stroke-primary"].requireDark, false);
+    assert.ok(discovery.registry.ignoredPaths.includes("docs/**"));
+    assert.match(formatInitTerminal(discovery), /UITokenForge v2 Init — web-portal/);
+
+    // Write artifacts and verify overwrite protection
+    const written = await writeInitArtifacts(discovery, outDir);
+    assert.ok(written.specFile.endsWith("spec.json"));
+    await assert.rejects(() => writeInitArtifacts(discovery, outDir), /Refusing to overwrite/);
+    const forced = await writeInitArtifacts(discovery, outDir, { force: true });
+    assert.ok(forced.registryFile.endsWith("registry.json"));
+  } finally {
+    await rm(repo, { recursive: true, force: true });
+    await rm(outDir, { recursive: true, force: true });
   }
 });

@@ -2,6 +2,19 @@
 
 `sweep` is the specification-driven, zero-blindspot UI governance mode introduced in UITokenForge v2. It complements v1 discovery (`library` / `framework` / `artifacts`) when a repository already has a confirmed atomic design specification.
 
+## 0. Auto-Discovery & Initialization (`sweep init`)
+
+```bash
+node scripts/govern.mjs sweep init <repo>                  # read-only profile preview
+node scripts/govern.mjs sweep init <repo> --out <dir>      # write spec.json + registry.json (refuses overwrite without --force)
+```
+
+`sweep init` inspects any frontend repository (single-app or monorepo) without executing project code:
+- Detects module boundaries (`apps/*`, `packages/*`, or `src/pages/*`, `src/features/*`, `src/*`).
+- Detects Tailwind setup (`route-a-scoped`, `route-b-global`, `tailwind-v4-css`, or `none`).
+- Detects dark-theme mechanisms (`.dark`, `[data-theme="dark"]`, `prefers-color-scheme: dark`).
+- Extracts candidate canonical color tokens and numeric primitive scales from CSS definition files.
+
 ## 1. Specification Contract (`spec.json`)
 
 Schema: `uitokenforge.spec/2`

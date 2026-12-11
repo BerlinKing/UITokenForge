@@ -17,14 +17,15 @@ Products A/B/C/D are distinct views of the same versioned project evidence and d
 
 ## v2 Sweep Mode (Specification-Driven Cleanup)
 
-When a repository **already has a confirmed atomic design specification** (e.g. `spec.json` mapped from an atomic spec doc), use the v2 `sweep` mode instead of the v1 A/B/C/D HTML discovery workflow. See [sweep-contract.md](references/sweep-contract.md).
+When a repository **already has a confirmed atomic design specification** (or wants fast, modular cleanup without the v1 A/B/C/D HTML discovery workflow), use the v2 `sweep` mode. Keep all project-specific `spec.json`, `registry.json`, and `ratchet.json` files inside the target repository; never hardcode project-specific rules inside this Skill. See [sweep-contract.md](references/sweep-contract.md).
 
-Fixed 4-step SOP:
+Fixed 5-module SOP:
 
-1. **Scan & Scoreboard**: Run `node <skill-dir>/scripts/govern.mjs sweep <repo> --spec <spec.json> [--registry <registry.json>] [--scope <dir>] [--md <report.md>] [--html <dashboard.html>]` to get the module scoreboard and `P0 / T0 / T1 / T2` clustered findings (powered by TypeScript AST, CSS theme-scope tracking, and static Tailwind config resolution).
-2. **Resolve T2 Ambiguities Only**: Present only unregistered `T2` semantic choices to the user (e.g. `bg-black` Primary vs Inverse, or decorative raw colors). Save confirmed rules, ignored paths, and approved exceptions into `registry.json`.
-3. **Batch Fix P0 / T0 / T1**: Preview deterministic replacements via `govern.mjs sweep fix <repo> --spec <spec.json> --registry <registry.json> [--scope <dir>] --tiers T0` and apply with `--write` once authorized; handle remaining contextual `P0 / T1` clusters with targeted edits.
-4. **Verify & Lock Ratchet**: Re-run `sweep` to confirm the target module reaches `0`, update the modular Ratchet baseline (`govern.mjs sweep accept <repo> --spec ... --out <ratchet.json>`), and gate CI with `govern.mjs sweep check <repo> --spec ... --baseline <ratchet.json>` (locks clean modules at `0`, blocks count regressions and any new `P0`).
+1. **Discover & Init (`sweep init`)**: Run `node <skill-dir>/scripts/govern.mjs sweep init <repo> [--out <config-dir>]` to detect repository layout (single-app vs monorepo), module boundaries, Tailwind setup (scoped Route A / global Route B / v4 CSS / pure CSS), dark-theme mechanisms, and initial `spec.json` + `registry.json` drafts. Reconcile `spec.json` with the team's design spec before scanning.
+2. **Read-Only Scan & Cost Clustering (`sweep`)**: Run `node <skill-dir>/scripts/govern.mjs sweep <repo> --spec <spec.json> [--registry <registry.json>] [--scope <dir>] [--out <dir> --html]` to produce the module scoreboard and `P0 / T0 / T1 / T2` clusters (zero side effects; pilot one small module first).
+3. **Decision & Exception Memory (`registry.json`)**: Present only unregistered `T2` semantic ambiguities as concise choices. Persist confirmed semantic decisions (`decisions`), decorative/content exceptions (`exceptions`), and deprecated/debug paths (`ignoredPaths`) in the target repo's `registry.json` so future runs auto-promote resolved items to `T0`.
+4. **Scoped Controlled Cleanup (`sweep fix` + Contextual Edit)**: Preview deterministic `T0` fixes via `govern.mjs sweep fix <repo> --spec <spec.json> --registry <registry.json> --scope <dir> --tiers T0` and apply with `--write` once authorized; resolve remaining contextual `P0 / T1 / T2` items in that scope and re-run `sweep --scope <dir>` plus the target repo's build/tests.
+5. **Modular Ratchet & CI Gate (`sweep accept` / `sweep check`)**: Lock cleaned modules at `0` via `govern.mjs sweep accept <repo> --spec <spec.json> --registry <registry.json> --out <ratchet.json>` and enforce non-regression in CI with `govern.mjs sweep check <repo> --spec <spec.json> --registry <registry.json> --baseline <ratchet.json>` (fails on locked-module regression, count increases, or any new `P0`).
 
 ## Choose the mode
 
