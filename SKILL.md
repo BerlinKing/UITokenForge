@@ -15,6 +15,17 @@ UITokenForge governs a project through **module discovery -> global reconnaissan
 
 Products A/B/C/D are distinct views of the same versioned project evidence and decisions, not independent sources of truth. A clean system is not merely fewer Tokens: each shared style has a qualified owner, a semantic purpose and real consumers; modes and states are explicit; exceptions are bounded; old definitions have a final disposition; and affected page states have been verified. Do not force content, behavior, geometry, or every one-off visual value into a global Token.
 
+## v2 Sweep Mode (Specification-Driven Cleanup)
+
+When a repository **already has a confirmed atomic design specification** (e.g. `spec.json` mapped from an atomic spec doc), use the v2 `sweep` mode instead of the v1 A/B/C/D HTML discovery workflow. See [sweep-contract.md](references/sweep-contract.md).
+
+Fixed 4-step SOP:
+
+1. **Scan & Scoreboard**: Run `node <skill-dir>/scripts/govern.mjs sweep <repo> --spec <spec.json> [--registry <registry.json>] [--scope <dir>] [--md <report.md>] [--html <dashboard.html>]` to get the module scoreboard and `P0 / T0 / T1 / T2` clustered findings (powered by TypeScript AST, CSS theme-scope tracking, and static Tailwind config resolution).
+2. **Resolve T2 Ambiguities Only**: Present only unregistered `T2` semantic choices to the user (e.g. `bg-black` Primary vs Inverse, or decorative raw colors). Save confirmed rules, ignored paths, and approved exceptions into `registry.json`.
+3. **Batch Fix P0 / T0 / T1**: Preview deterministic replacements via `govern.mjs sweep fix <repo> --spec <spec.json> --registry <registry.json> [--scope <dir>] --tiers T0` and apply with `--write` once authorized; handle remaining contextual `P0 / T1` clusters with targeted edits.
+4. **Verify & Lock Ratchet**: Re-run `sweep` to confirm the target module reaches `0`, update the modular Ratchet baseline (`govern.mjs sweep accept <repo> --spec ... --out <ratchet.json>`), and gate CI with `govern.mjs sweep check <repo> --spec ... --baseline <ratchet.json>` (locks clean modules at `0`, blocks count regressions and any new `P0`).
+
 ## Choose the mode
 
 **Fixed presentation:** Read [fixed-html.md](references/fixed-html.md) before generating HTML. Use the shipped `assets/artifacts/` templates through the documented scripts; do not recreate page styles per repository. A's entry is `scan.html`; B's is `token-spec.html`. C/D render through `scripts/artifacts.mjs` from explicit evidence records. Existing recon/review/regression pages are supporting details, not substitute homepages. Verify template version/style hash in the output; if the package is missing, report the gap rather than falling back to an improvised layout.

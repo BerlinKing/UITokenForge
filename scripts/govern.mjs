@@ -14,6 +14,10 @@ import { createGovernanceSnapshot } from "./lib/governance-snapshot.mjs";
 import { createVisualRegression, writeVisualRegression } from "./lib/regression.mjs";
 import { terminalSummary, writeReportArtifacts } from "./lib/report.mjs";
 import { buildTokenContract } from "./lib/token-contract.mjs";
+import { sweepRepository } from "./lib/sweep/engine.mjs";
+import { applySweepFixes } from "./lib/sweep/fixer.mjs";
+import { formatHtmlDashboard, formatMarkdownReport, formatTerminalReport } from "./lib/sweep/format.mjs";
+import { compareRatchetBaseline, createRatchetBaseline, formatRatchetTerminal } from "./lib/sweep/ratchet.mjs";
 import { readJson } from "./lib/utils.mjs";
 
 function usage() {
@@ -31,7 +35,11 @@ function usage() {
   govern.mjs baseline status <repo> --baseline <baseline.json> [--json]
   govern.mjs check <repo> --baseline <baseline.json> [--json]
   govern.mjs brief validate <review-brief.json>
-  govern.mjs decisions validate <govern-ui-decisions.json>`;
+  govern.mjs decisions validate <govern-ui-decisions.json>
+  govern.mjs sweep <repo> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--json] [--md <file>] [--html <file>] [--out <dir>]
+  govern.mjs sweep accept <repo> --out <ratchet.json> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>]
+  govern.mjs sweep check <repo> --baseline <ratchet.json> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--json]
+  govern.mjs sweep fix <repo> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--tiers T0] [--write] [--json]`;
 }
 
 function option(args, name) {
@@ -223,6 +231,91 @@ async function main() {
     const result = validateDecisions(await readJson(path.resolve(file)));
     printJson(result);
     if (!result.valid) process.exitCode = 2;
+    return;
+  }
+
+  if (command === "sweep") {
+    const isAction = subcommand === "accept" || subcommand === "check" || subcommand === "fix";
+    const repo = isAction ? args[2] : subcommand;
+    if (!repo) throw new Error("sweep requires a repository path");
+    const sweepOpts = {
+      specPath: option(args, "--spec"),
+      registryPath: option(args, "--registry"),
+      scope: option(args, "--scope"),
+    };
+
+    if (subcommand === "accept") {
+      const output = option(args, "--out");
+      if (!output) throw new Error("sweep accept requires --out <ratchet.json>");
+      const report = await sweepRepository(repo, sweepOpts);
+      const baseline = createRatchetBaseline(report);
+      const absolute = path.resolve(output);
+      await mkdir(path.dirname(absolute), { recursive: true });
+      await writeFile(absolute, `${JSON.stringify(baseline, null, 2)}\n`, "utf8");
+      process.stdout.write(`Ratchet baseline written to ${absolute} (total: ${baseline.totals.total})\n`);
+      return;
+    }
+
+    if (subcommand === "check") {
+      const baselinePath = option(args, "--baseline");
+      if (!baselinePath) throw new Error("sweep check requires --baseline <ratchet.json>");
+      const [report, baseline] = await Promise.all([
+        sweepRepository(repo, sweepOpts),
+        readJson(path.resolve(baselinePath)),
+      ]);
+      const comparison = compareRatchetBaseline(report, baseline);
+      if (args.includes("--json")) printJson(comparison);
+      else process.stdout.write(`${formatRatchetTerminal(comparison)}\n`);
+      if (!comparison.passed) process.exitCode = 2;
+      return;
+    }
+
+    if (subcommand === "fix") {
+      const tiersArg = option(args, "--tiers");
+      const tiers = tiersArg ? tiersArg.split(",").map((s) => s.trim()).filter(Boolean) : ["T0"];
+      const write = args.includes("--write");
+      const report = await sweepRepository(repo, sweepOpts);
+      const result = await applySweepFixes(repo, report, { write, tiers });
+      if (args.includes("--json")) printJson(result);
+      else {
+        process.stdout.write(
+          `Sweep Fix (${write ? "WRITE" : "DRY-RUN"}, tiers=${result.tiers.join(",")}): ` +
+          `${result.replacementsApplied} replacements across ${result.filesChanged} files (skipped: ${result.skippedCount})\n`
+        );
+        for (const d of result.diffs) {
+          process.stdout.write(`  ${d.file} (${d.changes.length} changes)\n`);
+        }
+      }
+      return;
+    }
+
+    const report = await sweepRepository(repo, sweepOpts);
+    const outDir = option(args, "--out");
+    const mdFile = option(args, "--md");
+    const htmlFile = option(args, "--html");
+
+    if (outDir) {
+      const absOut = path.resolve(outDir);
+      await mkdir(absOut, { recursive: true });
+      await writeFile(path.join(absOut, "sweep-report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
+      await writeFile(path.join(absOut, "sweep-report.md"), `${formatMarkdownReport(report)}\n`, "utf8");
+      if (args.includes("--html") && !htmlFile) {
+        await writeFile(path.join(absOut, "sweep-dashboard.html"), formatHtmlDashboard(report), "utf8");
+      }
+    }
+    if (mdFile) {
+      const absMd = path.resolve(mdFile);
+      await mkdir(path.dirname(absMd), { recursive: true });
+      await writeFile(absMd, `${formatMarkdownReport(report)}\n`, "utf8");
+    }
+    if (htmlFile) {
+      const absHtml = path.resolve(htmlFile);
+      await mkdir(path.dirname(absHtml), { recursive: true });
+      await writeFile(absHtml, formatHtmlDashboard(report), "utf8");
+    }
+
+    if (args.includes("--json")) printJson(report);
+    else process.stdout.write(`${formatTerminalReport(report)}\n`);
     return;
   }
 
