@@ -23,6 +23,9 @@ import { readJson } from "./lib/utils.mjs";
 
 function usage() {
   return `Usage:
+  govern.mjs map <repo> [--scope <path>] [--recon <element-scope.json>] [--previous <map.json>] [--json]
+  govern.mjs changes <repo> [--scope <path>] [--base <revision>] [--staged] [--json]
+  govern.mjs plan <repo> --task '<JSON>' [--json]
   govern.mjs library <repo> --out <directory>
   govern.mjs review <repo> --out <directory>
   govern.mjs recon <repo> --scope <element-scope.json> --out <directory> [--typescript <typescript.js>]
@@ -81,6 +84,49 @@ async function main() {
   const [command, subcommand] = args;
   if (!command || command === "--help" || command === "-h") {
     process.stdout.write(`${usage()}\n`);
+    return;
+  }
+
+  if (command === "map" || command === "changes") {
+    if (!subcommand || subcommand.startsWith("--")) throw new Error("Expected repository path");
+    const flags = command === "map" ? ["--scope", "--recon", "--previous"] : ["--scope", "--base"];
+    const seen = new Set();
+    for (let i = 2; i < args.length; i++) {
+      const key = args[i];
+      if (seen.has(key)) throw new Error(`Duplicate option: ${key}`);
+      seen.add(key);
+      if (flags.includes(key)) {
+        option(args, key);
+        i++;
+      } else if (key !== "--json" && !(command === "changes" && key === "--staged")) {
+        throw new Error(`Unsupported read-only option: ${key}`);
+      }
+    }
+    const scope = option(args, "--scope") ?? ".";
+    if (command === "map") {
+      const { productMap, formatMap } = await import("./lib/product-map.mjs");
+      const input = flag => seen.has(flag) ? readJson(path.resolve(option(args, flag))) : undefined;
+      const map = await productMap(subcommand, { scope, previous: await input("--previous"), recon: await input("--recon") });
+      if (seen.has("--json")) printJson(map);
+      else process.stdout.write(`${formatMap(map)}\n`);
+    } else {
+      const { checkChanges, formatChanges } = await import("./lib/changes.mjs");
+      const report = await checkChanges(subcommand, { scope, base: option(args, "--base") ?? "HEAD", staged: seen.has("--staged") });
+      if (seen.has("--json")) printJson(report);
+      else process.stdout.write(`${formatChanges(report)}\n`);
+      if (report.status === "blocked") process.exitCode = 2;
+    }
+    return;
+  }
+
+  if (command === "plan") {
+    if (!subcommand || args[2] !== "--task" || !args[3] || args.length > 5 || (args.length === 5 && args[4] !== "--json")) {
+      throw new Error("Expected plan <repo> --task '<JSON>' [--json] (read-only)");
+    }
+    const { planTask, formatPlan } = await import("./lib/plan.mjs");
+    const plan = await planTask(subcommand, JSON.parse(args[3]));
+    if (args[4] === "--json" || plan.task.delivery === "json") printJson(plan);
+    else process.stdout.write(`${formatPlan(plan)}\n`);
     return;
   }
 

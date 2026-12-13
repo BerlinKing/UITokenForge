@@ -83,7 +83,7 @@ function isLikelyColorVar(varName, value) {
   return /^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|oklch|oklab)\()/i.test(value.trim());
 }
 
-function detectModules(allFiles) {
+export function detectModules(allFiles) {
   const codeAndCss = [...allFiles.codeFiles, ...allFiles.cssFiles];
   const topGroups = new Map();
 
@@ -135,20 +135,25 @@ function detectModules(allFiles) {
   return { layout: "single-app", modules };
 }
 
-export async function discoverProject(repoRoot) {
-  const root = path.resolve(repoRoot);
-  const pkg = await readPackageJson(root);
-  const rawName = pkg?.name ? String(pkg.name).replace(/^@[^/]+\//, "") : path.basename(root);
-
+export async function inventoryFiles(root) {
   const files = { cssFiles: [], codeFiles: [], tailwindConfigs: [] };
   await walkRepo(root, root, files);
+  return files;
+}
+
+export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) {
+  const root = path.resolve(repoRoot);
+  const pkg = inventoryOnly ? null : await readPackageJson(root);
+  const rawName = pkg?.name ? String(pkg.name).replace(/^@[^/]+\//, "") : path.basename(root);
+
+  const files = await inventoryFiles(root);
 
   const { layout, modules } = detectModules(files);
 
   // Filter out tooling/docs configs from primary tailwind configs unless no other exist
   const primaryTwConfigs = files.tailwindConfigs.filter((f) => !/^(?:tooling|docs)\//.test(f));
   const selectedTwConfigs = primaryTwConfigs.length > 0 ? primaryTwConfigs : files.tailwindConfigs;
-  const twConfig = await loadTailwindConfigKeys(root, selectedTwConfigs, []);
+  const twConfig = await loadTailwindConfigKeys(root, inventoryOnly ? [] : selectedTwConfigs, []);
 
   // Inspect CSS files for token definitions, dark theme selectors, and Tailwind v4 @theme
   const allCssDefs = new Map();

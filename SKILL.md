@@ -1,9 +1,19 @@
 ---
 name: ui-token-forge
-description: Map frontend product modules, inventory real atomic styles, define a shared semantic Token framework, and govern approved module batches with contextual mappings and visual verification. Use for style-library inventory, design-system standardization, Token migration, or visual regression.
+description: Map frontend product modules, inventory real atomic styles, define a shared semantic Token framework, and govern approved module batches with contextual mappings and visual verification. Use for local color questions, UI change checks, design proposals, style-library inventory, design-system standardization, Token migration, or visual regression.
 ---
 
 # UITokenForge
+
+## Start with the user's question
+
+Translate the request into a structured task. Select the smallest relevant investigation. Run `node <skill-dir>/scripts/govern.mjs plan <repo> --task '<JSON>'` for a read-only summary. Add `--json` for replayable evidence. See [task inputs and examples](docs/plan.md). Keep task data in memory. Never write a task file, configuration, report or baseline in a read-only project.
+
+- Use `trace` for a known JSX/TSX element, `diagnose` for a page, `changes` for a Git comparison and `regression` for historical governance. Start locally. Inspect only relevant callers, styles and states. Report uncertainty when static evidence ends.
+- Use `establish` to infer conventions, `migrate` to check a specification candidate, `optimize` for a visual change, `design` for new styles, `icons` for asset investigation and `brands` for brand boundaries. Preserve the user's intent and locks. Never treat a discovered file, generated defaults or past decisions as approval.
+- For a change check, run `node <skill-dir>/scripts/govern.mjs changes <git-root> [--base <revision>] [--staged] [--scope <path>] [--json]`. Report the comparison and missing coverage. Separate static observations from confirmed violations. A blocked comparison cannot establish a clean result.
+- For a project boundary or shared impact investigation, run `node <skill-dir>/scripts/govern.mjs map <repo> [--scope <path>] [--recon <element-scope.json>] [--previous <map.json>] [--json]`. Show the initial scope before global governance, then highlight changes. Directory candidates, static calls and verified runtime states have different evidence levels. A module-only map can miss outside consumers.
+- Distinguish observed evidence from proposed next steps. A plan alone does not scan a diff, render a preview or apply edits. Answer with the conclusion, location, impact and limitations. Stop once the question is answered. No HTML or full inventory is required. Use the optional workflows below only for selected deliverables. Obtain separate authorization for each kind of write.
 
 ## Current B interaction contract
 
@@ -11,18 +21,18 @@ For Product B, Icons means a concrete directory: real icon preview, asset name a
 
 For Product B, use two primary actions: **添加新的语义 Token** and **确认规范**. Add/Edit share one compact dialog with Token name, meaning and the complete category-specific properties (including light/dark color values). No category-adoption/reason form, generic source catalog, custom-style chooser or owner-path field. Preserve ownership and evidence internally. Confirm the whole framework once; edits to confirmed data automatically create a draft revision, preserve prior history and require mapping-impact review. Confirmation never authorizes source changes. See [atomic-framework.md](references/atomic-framework.md).
 
-UITokenForge governs a project through **module discovery -> global reconnaissance -> shared framework and source bindings -> approved module batches -> cross-module closure -> durable delivery**. Modules define where work happens; atomic categories define the standards used everywhere. Start with atoms, not component or molecule construction.
+An optional full project workflow runs through **module discovery -> global reconnaissance -> shared framework and source bindings -> approved module batches -> cross-module closure -> durable delivery**. Modules define where work happens; atomic categories define the standards used everywhere. Start with atoms, not component or molecule construction.
 
 Products A/B/C/D are distinct views of the same versioned project evidence and decisions, not independent sources of truth. A clean system is not merely fewer Tokens: each shared style has a qualified owner, a semantic purpose and real consumers; modes and states are explicit; exceptions are bounded; old definitions have a final disposition; and affected page states have been verified. Do not force content, behavior, geometry, or every one-off visual value into a global Token.
 
 ## v2 Sweep Mode (Specification-Driven Cleanup)
 
-When a repository **already has a confirmed atomic design specification** (or wants fast, modular cleanup without the v1 A/B/C/D HTML discovery workflow), use the v2 `sweep` mode. Keep all project-specific `spec.json`, `registry.json`, and `ratchet.json` files inside the target repository; never hardcode project-specific rules inside this Skill. See [sweep-contract.md](references/sweep-contract.md).
+When a repository **already has a confirmed atomic design specification**, use the v2 `sweep` mode. Keep all project-specific `spec.json`, `registry.json`, and `ratchet.json` files inside the target repository; never hardcode project-specific rules inside this Skill. See [sweep-contract.md](references/sweep-contract.md).
 
-Fixed 5-module SOP:
+Optional Sweep stages for an agreed migration. Writing configuration, decisions, source or baselines requires separate authorization. Omit output flags during read-only work.
 
 1. **Discover & Init (`sweep init`)**: Run `node <skill-dir>/scripts/govern.mjs sweep init <repo> [--out <config-dir>]` to detect repository layout (single-app vs monorepo), Tailwind setup (scoped Route A / global Route B / v4 CSS / pure CSS), dark-theme mechanisms, and initial `spec.json` + `registry.json` drafts. **Before editing any target source**, inspect the app's real route/page entrypoints and translate directory boundaries into a human-readable **Page -> Feature Module -> Key UI States** map with initial baseline counts for user confirmation, so users always know which product areas are covered, excluded, cleaned, or remaining. Reconcile `spec.json` with the confirmed module map and design spec.
-2. **Read-Only Scan & Cost Clustering (`sweep`)**: Run `node <skill-dir>/scripts/govern.mjs sweep <repo> --spec <spec.json> [--registry <registry.json>] [--scope <dir>] [--out <dir> --html]` to produce the module scoreboard and `P0 / T0 / T1 / T2` clusters (zero side effects; pilot one small module first).
+2. **Read-Only Scan & Cost Clustering (`sweep`)**: Run `node <skill-dir>/scripts/govern.mjs sweep <repo> --spec <spec.json> [--registry <registry.json>] [--scope <dir>] [--out <dir> --html]` to produce the module scoreboard and `P0 / T0 / T1 / T2` clusters (pilot one small module first).
 3. **Decision & Exception Memory (`registry.json`)**: Present only unregistered `T2` semantic ambiguities as concise choices. Persist confirmed semantic decisions (`decisions`), decorative/content exceptions (`exceptions`), and deprecated/debug paths (`ignoredPaths`) in the target repo's `registry.json` so future runs auto-promote resolved items to `T0`.
 4. **Scoped Controlled Cleanup (`sweep fix` + Contextual Edit)**: Preview deterministic `T0` fixes via `govern.mjs sweep fix <repo> --spec <spec.json> --registry <registry.json> --scope <dir> --tiers T0` and apply with `--write` once authorized; resolve remaining contextual `P0 / T1 / T2` items in that scope and re-run `sweep --scope <dir>` plus the target repo's build/tests.
 5. **Modular Ratchet & CI Gate (`sweep accept` / `sweep check`)**: Lock cleaned modules at `0` via `govern.mjs sweep accept <repo> --spec <spec.json> --registry <registry.json> --out <ratchet.json>` and enforce non-regression in CI with `govern.mjs sweep check <repo> --spec <spec.json> --registry <registry.json> --baseline <ratchet.json>` (fails on locked-module regression, count increases, or any new `P0`).
@@ -35,9 +45,9 @@ Fixed 5-module SOP:
 - Product B, 设计原子 Token 规范: the global editable taxonomy, semantic names, meanings, typed underlying bindings, themes/states and confirmed framework revisions. No occurrence-level migration, merge or deletion decisions on this page. Entry: `token-spec.html`, generated by `scripts/framework.mjs`.
 - Product C, 治理审计: contextual proposals against confirmed B, grouped manual decisions, separately authorized batches and their execution/verification history. Suggested entry: `governance-audit.html`. The legacy `review` command is a draft evidence producer, not the complete B or C interface.
 - Product D, 治理报告: the final agreed-scope conclusion, actual Token/code changes, residuals, verification coverage and delivery links. Suggested entry: `governance-report.html`. Existing `regression` emits `visual-regression.html` plus `governance-diff.json` as supporting evidence, not the whole final report.
-- Read [artifact-workflow.md](references/artifact-workflow.md) before producing or updating these interfaces. See fixed-html.md for shipped rendering commands and their input boundaries. Generate only requested products; a pilot does not authorize a project-wide workflow. A complete project delivers all four views and the delivery manifest; intermediate views remain explicitly draft or not-produced.
+- Read [artifact-workflow.md](references/artifact-workflow.md) before producing or updating these interfaces. See fixed-html.md for shipped rendering commands and their input boundaries. Generate only requested products; a pilot does not authorize a project-wide workflow. Choose zero, one or several views based on the requested outcome.
 
-## Workflow
+## Optional project-wide workflow
 
 1. Read repository instructions, locate the real frontend roots, and inspect working trees without cleaning or rewriting them. Read [module-governance.md](references/module-governance.md). Before style diagnosis, derive a module map from routes, entrypoints, imports and product functions. Separate business modules, shared foundations and excluded areas. Ask the user to confirm uncertain boundaries and omissions; do not hardcode another project's module names or count shared definitions once per module.
 2. Perform one read-only, project-wide reconnaissance within the agreed repositories and module map. Generate Product A outside the target repository; add module attribution and coverage records alongside it when the CLI cannot generate them.
@@ -57,7 +67,7 @@ Fixed 5-module SOP:
 
 ## Capability boundary
 
-- The module map, project contract and execution receipts remain agent-maintained. `recon` validates an analyst-authored element scope and generates a read-only element/issue report with a reconnaissance receipt. `scripts/framework.mjs` generates the complete standalone definition editor with whole-framework confirmation, category revisions and exports; `implement` does not consume or enforce these confirmations. Existing commands do not implement a persistent web service, automatic module discovery/selection, runtime state execution or a browser-to-Codex execution bridge. Do not advertise those as shipped.
+- The module map, project contract and execution receipts remain agent-maintained. `recon` validates an analyst-authored element scope and generates a read-only element/issue report with a reconnaissance receipt. `scripts/framework.mjs` generates the complete standalone definition editor with whole-framework confirmation, category revisions and exports; `implement` does not consume or enforce these confirmations. Existing commands do not implement a persistent web service, automatic product boundary confirmation, runtime state execution or a browser-to-Codex execution bridge. Do not advertise those as shipped.
 - `review` emits a source-derived draft. It may supply observations during reconnaissance, but its target names are unconfirmed proposals until the framework and contextual mappings are reconciled.
 - The experimental `review`/`implement` helpers are separate from the normal scan/specification workflow. Current `review` emits Token contract schema 2 while `implement` validates schema 1 with an explicit source baseline, matching decision identities and exact declaration evidence. Treat that pipeline as incompatible until a tested conversion or executor update exists. Never change only the version number, bypass validation or claim the direct pipeline was verified. See [implementation-schema.md](references/implementation-schema.md).
 - Offline HTML exports remain supported. If a future connected workbench persists user decisions, use the shared records; otherwise use explicit chat confirmation plus JSON export/import. Saving an HTML file alone does not reliably carry edited form state.
@@ -265,7 +275,7 @@ For real icon extraction, read [icon-resolution.md](references/icon-resolution.m
 - Treat source usage and deployed visibility as different evidence. Label `source-used` as an app-source reference, not online usage. Convert repository-only assets through the deprecation qualification gates instead of returning an ambiguous candidate list.
 - Separate source-verified facts, inferred relationships, runtime verification, and unassessed areas.
 - Keep confidence secondary to plain-language reasoning.
-- Keep all four HTML views offline: no remote scripts, fonts, styles, analytics, or asset requests.
+- Keep any selected HTML views offline: no remote scripts, fonts, styles, analytics, or asset requests.
 - Preserve unrelated dirty work and never mutate proxy or routing rules.
 
 ## Commands
@@ -284,7 +294,7 @@ audit <repo> [--json]             # internal source data
 
 ## Completion standard
 
-Before returning:
+Before returning, apply only the checks for the selected deliverables:
 
 - confirm the requested HTML exists and contains no unresolved template placeholders;
 - confirm the embedded script parses and no remote scripts or styles are present;

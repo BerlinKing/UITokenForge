@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node scripts/tests/test-suite.mjs",
     "test:core": "node scripts/tests/run-tests.mjs",
@@ -13,5 +15,8 @@
   "devDependencies": {
     "playwright": "1.64.0",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "postcss": "8.5.34"
   }
 }
