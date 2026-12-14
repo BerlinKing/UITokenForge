@@ -62,18 +62,23 @@ export function facts(row: Observation, trace?: Trace) {
 
 // The model chooses supported claims and their order. Only local facts can
 // supply values, paths, actions or verification outcomes.
-export function explain(text: string, receipts: Map<string, Record<string, string>>) {
+export function explain(
+  text: string,
+  receipts: Map<string, Record<string, string>>,
+  rendered: ReadonlySet<string> = new Set(),
+) {
   if (!text || text === "DONE" || text === "UNSUPPORTED") return "";
   try {
     const { claims } = JSON.parse(text);
     if (!Array.isArray(claims) || !claims.length || claims.length > 12) throw Error();
-    return claims
-      .map((item) => {
+    return [...new Set(claims)]
+      .flatMap((item) => {
         if (typeof item !== "string") throw Error();
         const [id, key, ...rest] = item.split(".");
         const known = receipts.get(id);
         if (!known || rest.length || !Object.hasOwn(known, key)) throw Error();
-        return "[" + id + "] " + known[key];
+        // Validate even when the detailed local report already covers this receipt.
+        return rendered.has(id) ? [] : ["[" + id + "] " + known[key]];
       })
       .join("\n");
   } catch {

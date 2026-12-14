@@ -685,3 +685,29 @@ test("Two independent reads after map share one model round with separate receip
   assert.match(answer.message, /补充查阅了 2 个文件/);
   assert.doesNotMatch(answer.message, /拒绝|已停止/);
 });
+
+test("chat renders map claims once and completes the three-file read summary", async () => {
+  let handles;
+  const answer = await run([], {
+    question: "帮我理解这个产品，梳理页面、模块、功能、交互状态和设计意图。",
+    session: {
+      model: "replay",
+      provider: {
+        async generate(req) {
+          if (!req.messages.some((m) => m.role === "result")) return call("map");
+          handles ??= JSON.parse(req.messages.at(-1).output).inspectedSources;
+          if (handles.length) return call("read", { handle: handles.shift(), page: 0 }, "r" + handles.length);
+          return end('{"claims":["E1.impact","E1.gaps","E1.runtime"]}');
+        },
+      },
+    },
+  });
+  assert.equal(answer.message.match(/\[E1\]/g)?.length, 1);
+  assert.match(answer.message, /\[E1\] 找到 2 个候选页面，2 个共享依赖/);
+  assert.match(answer.message, /1 处静态分析缺口，不能判定全覆盖/);
+  assert.match(answer.message, /尚未在浏览器验证/);
+  assert.match(answer.message, /补充查阅了 3 个文件，共 \d+ 行。$/);
+  assert.doesNotMatch(answer.message, /页面候选|尚未进行实景验证/);
+  const invalid = await run([call("map"), end('{"claims":["E1.impact","E1.verified"]}')]);
+  assert.match(invalid.message, /仅展示工具/);
+});

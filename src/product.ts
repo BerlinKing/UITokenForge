@@ -213,7 +213,11 @@ export async function describePages(ws: Workspace, row: Observation) {
     row.status = "partial";
     lines.push("只展开了部分源码，剩余页面或依赖仍需检查。");
   }
-  if (row.counts.gaps > 5) lines.push("共有 " + row.counts.gaps + " 处静态分析缺口，仅列出前 5 处。");
+  if (row.counts.gaps)
+    lines.push(
+      "仍有 " + row.counts.gaps + " 处静态分析缺口，不能判定全覆盖。" +
+        (row.counts.gaps > 5 ? "仅列出前 5 处。" : ""),
+    );
   row.message = [
     "找到 " + row.counts.pages + " 个候选页面，" + row.counts.shared + " 个共享依赖。",
     ...(pages.length ? ["\n页面与模块"] : []),

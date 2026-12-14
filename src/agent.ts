@@ -119,6 +119,7 @@ async function investigate(
   const task = new Task(question, ws.scope, limit);
   task.plan(initial ? ["inspect", "deliver"] : ["locate", "inspect", "deliver"]);
   const receipts = new Map<string, Record<string, string>>();
+  const mapReceipts = new Set<string>();
   const action =
     ws.scope === "." && options.approve && !/只读|禁止修改|不要改|read.only/i.test(question)
       ? options.execute
@@ -166,8 +167,8 @@ async function investigate(
           : partial
             ? "partial"
             : (answer?.status ?? (observations.length ? "static" : "unsupported"));
-    const narrative = trace && focus ? "" : explain(text, receipts);
-    const product = observations.some((o) => o.tool === "map" && o.status !== "blocked");
+    const narrative = trace && focus ? "" : explain(text, receipts, mapReceipts);
+    const product = mapReceipts.size > 0;
     const readFiles = new Set<string>();
     let readLines = 0;
     const message = observations
@@ -561,7 +562,10 @@ async function investigate(
     receipts.set(evidence, claims);
     summary.claims = Object.keys(claims);
     if (result) {
-      observations.push(result);
+      if (name === "map" && result.status !== "blocked") {
+        mapReceipts.add(evidence);
+        observations.push({ ...result, message: "[" + evidence + "] " + result.message });
+      } else observations.push(result);
       if (name === "preview" || name === "assets") {
         const ready =
           proposal &&
