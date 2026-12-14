@@ -164,9 +164,18 @@ export async function chat(options: Connection & Scope & { remember?:boolean; re
   const decisions = new Map<string,{choice:string;reason:string}>();
   const clearDecisions = () => { scopes.clear(); decisions.clear(); };
   const flush = async () => { if (remember) await memory.save(history); };
+  const help = "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/usage 查看用量，/exit 退出。";
+  const ready = stripVTControlCharacters(`只读会话已启动，当前项目为 ${options.root}。等待你的下一条指令。
+${help}`);
+  options.notice(ready);
   while (!options.signal?.aborted) {
     const question = (await options.prompt("govern-ui › ", false, options.signal)).trim();
-    if (!question || ["/exit", "/quit"].includes(question)) break;
+    if (["/exit", "/quit"].includes(question)) break;
+    if (!question) continue;
+    if (/^(?:开始了吗|开始了没|启动了吗|在吗|你好|您好|hi|hello|ready|help|能做什么|你能做什么|\/help|\/status)[?？!！。]*$/i.test(question)) {
+      options.notice(ready);
+      continue;
+    }
     if (question === "/reset") { history.length = 0; clearDecisions(); await flush(); continue; }
     if (question === "/forget") { history.length = 0; clearDecisions(); await memory.clear(); remember=false; continue; }
     if (question === "/usage") {options.notice(JSON.stringify(session.provider.usage)); continue;}
@@ -198,8 +207,16 @@ export async function chat(options: Connection & Scope & { remember?:boolean; re
       options.notice(stripVTControlCharacters(JSON.stringify(Object.fromEntries(decisions))));
       continue;
     }
-    const result = await askAgent({ ...options, question, session, history });
+    let result: Result;
+    try {
+      result = await askAgent({ ...options, question, session, history });
+    } catch (error) {
+      if (!(error instanceof CliError) || error.code !== "tools") throw error;
+      options.notice("本轮未收到符合要求的工具调用，无法给出调查结论。请换个问法。\n" + help);
+      continue;
+    }
     display(result);
+    if (result.status === "unsupported" || result.status === "needs-location") continue;
     const topic = result.observations?.map(o => o.tool).join(",") ?? "trace_color";
     history.push({ role: "user", content: question.replace(/\S+\.[jt]sx:\d+/gi, "[selected element]") },
       { role: "assistant", content: topic + " " + result.status });

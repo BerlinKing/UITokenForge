@@ -179,3 +179,21 @@ test("P2 chat remembers previous topic, retries a service failure once and stops
   assert.equal(answers[2].status,"partial");
   assert.match(answers[2].message,/重复调查/);
 });
+
+test("chat handles status locally and continues after a plain model reply without claiming evidence", async t => {
+  const { chat } = await import("../../dist/agent.js");
+  const { deps, requests } = await setup(t, [
+    { text: "fake inspection complete", calls: [] },
+    route("map"), { text: "DONE", calls: [] },
+  ]);
+  const questions = ["开始了吗", "你好！", "/help", "/status", "", "看看项目", "分析项目页面和依赖", "/exit"];
+  const notices = [], answers = [];
+  await chat({ ...options, at: undefined, prompt: async () => questions.shift(),
+    notice: text => notices.push(text) }, answer => answers.push(answer), deps);
+  assert.equal(notices.filter(s => s.includes("只读会话已启动")).length, 5);
+  assert.match(notices.join(" "), /本轮未收到/);
+  assert.equal(requests.length, 3);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages), /看看项目|开始了吗|fake inspection/);
+  assert.equal(answers.length, 1);
+  assert.equal(answers[0].observations[0].tool, "map");
+});
