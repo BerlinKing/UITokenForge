@@ -1,3 +1,4 @@
+import { matcher, symbolLocations, type SearchMode } from "./discovery.js";
 import path from "node:path";
 import { lstat, readdir, realpath, readFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
@@ -59,9 +60,9 @@ export class Workspace {
     this.handles.set(handle, { file, line, version });
     return handle;
   }
-  async source(file: string) {
+  async source(file: string, line = 1) {
     const text = await this.text(file);
-    return { text, handle: this.remember(file, 1, fingerprint(text)) };
+    return { text, handle: this.remember(file, line, fingerprint(text)) };
   }
   hasHandle(handle: string) {
     return this.handles.has(handle);
@@ -92,10 +93,16 @@ export class Workspace {
       .sort((a, b) => a.name.localeCompare(b.name));
     return { items: items.slice(page * 40, (page + 1) * 40), more: items.length > (page + 1) * 40 };
   }
-  async search(query: string, page: number, mode: "files" | "search" | "references" | "locate") {
+  async search(query: string, page: number, mode: SearchMode, handle?: string) {
+    const pattern = matcher(mode, query);
+    const pathMode = mode === "glob" || mode === "files";
+    const anchor =
+      mode === "definition" || mode === "symbol_references" ? await this.lookup(handle ?? "") : undefined;
+    const sources = new Map<string, string>();
+    if (anchor) sources.set(anchor.file, anchor.text);
     const rows: Hit[] = [];
     const queue = [this.scope];
-    let bytes = 0,
+    let bytes = anchor ? Buffer.byteLength(anchor.text) : 0,
       skipped = 0,
       visited = 0;
     const needle = query.trim().toLowerCase();
@@ -113,8 +120,14 @@ export class Workspace {
         const entries = (await readdir(full, { withFileTypes: true })).sort((a, b) =>
           b.name.localeCompare(a.name),
         );
+        // Visit the symbol's own package before spending the bounded index
+        // on unrelated workspace packages. queue is a LIFO stack.
+        if (anchor) {
+          const next = path.relative(file, anchor.file).split(path.sep)[0];
+          entries.sort((a, b) => Number(a.name === next) - Number(b.name === next));
+        }
         for (const e of entries) {
-          if (ignore.test(e.name)) continue;
+          if (ignore.test(e.name) || /[\\\x00-\x1f]/.test(e.name)) continue;
           if (e.isSymbolicLink()) {
             skipped++;
             continue;
@@ -123,6 +136,12 @@ export class Workspace {
         }
         continue;
       }
+      if (anchor && (!/\.[cm]?[jt]sx?$/i.test(file) || file === anchor.file)) continue;
+      if (anchor && (sources.size >= 1200 || bytes >= 12 * 1024 * 1024)) {
+        skipped++;
+        break;
+      }
+      if (mode === "glob" && !pattern!.test(path.relative(this.scope, file))) continue;
       if (mode === "files" && !file.toLowerCase().includes(needle)) continue;
       if (mode === "locate" && !/\.[jt]sx$/i.test(file)) continue;
       let text;
@@ -134,11 +153,20 @@ export class Workspace {
         continue;
       }
       bytes += Buffer.byteLength(text);
+      if (anchor) {
+        if (bytes > 12 * 1024 * 1024) {
+          skipped++;
+          break;
+        }
+        sources.set(file, text);
+        continue;
+      }
       const version = fingerprint(text);
       const lines = text.split("\n");
       for (let i = 0; i < lines.length; i++) {
         const part = lines[i];
-        if (mode !== "files" && !labels.some((q) => part.toLowerCase().includes(q))) continue;
+        if (!pathMode && !(pattern ? pattern.test(part) : labels.some((q) => part.toLowerCase().includes(q))))
+          continue;
         if (
           mode === "references" &&
           !part.split(/[^\p{L}\p{N}_$-]+/u).some((v) => v.toLowerCase() === needle)
@@ -155,7 +183,7 @@ export class Workspace {
             file,
             line: index + 1,
             handle,
-            part: mode === "files" ? "" : part.trim().slice(0, 240),
+            part: pathMode ? "" : part.trim().slice(0, 240),
             role: /<button\b/.test(lines[index])
               ? "control"
               : /<[A-Z]/.test(lines[index])
@@ -166,7 +194,35 @@ export class Workspace {
                     ? "style"
                     : "source",
           });
-        if (mode === "files" || rows.length > (page + 1) * pageSize) break;
+        if (pathMode || rows.length > (page + 1) * pageSize) break;
+      }
+    }
+    if (anchor) {
+      const { aliasResolver } = await import(new URL("../scripts/lib/product-map.mjs", import.meta.url).href);
+      const aliases = await aliasResolver(await this.resolve(this.scope))(
+        path.relative(this.scope, anchor.file),
+      );
+      const locations = symbolLocations(
+        sources,
+        anchor.file,
+        anchor.line,
+        query,
+        mode === "definition",
+        this.signal,
+        this.scope,
+        aliases,
+      );
+      const versions = new Map<string, string>();
+      for (const { file, line } of locations.slice(0, (page + 1) * pageSize + 1)) {
+        const text = sources.get(file)!;
+        if (!versions.has(file)) versions.set(file, fingerprint(text));
+        rows.push({
+          file,
+          line,
+          handle: this.remember(file, line, versions.get(file)!),
+          role: mode,
+          part: "",
+        });
       }
     }
     const hits = rows.slice(page * pageSize, (page + 1) * pageSize);
@@ -190,10 +246,65 @@ export class Workspace {
     };
   }
   async readWindow(handle: string, page: number) {
-    const window = await this.lines(handle, page);
+    return this.consume(await this.lines(handle, page));
+  }
+  consume(window: Awaited<ReturnType<Workspace["lines"]>>) {
     const hits = window.hits.filter((hit) => !this.readLines.has(hit.handle));
     for (const hit of hits) this.readLines.add(hit.handle);
     return { ...window, hits };
+  }
+  async gitDiff(staged: boolean, page: number) {
+    const { stdout } = await promisify(execFile)(
+      "git",
+      [
+        "--no-optional-locks",
+        "-c",
+        "core.fsmonitor=false",
+        "diff",
+        "--relative",
+        "--numstat",
+        "-z",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-renames",
+        ...(staged ? ["--cached"] : []),
+        "--",
+        this.scope,
+      ],
+      {
+        cwd: this.root,
+        signal: this.signal,
+        timeout: 5000,
+        maxBuffer: 2 * 1024 * 1024,
+        env: { PATH: process.env.PATH, GIT_NO_LAZY_FETCH: "1", GIT_LITERAL_PATHSPECS: "1" },
+      },
+    );
+    const rows = stdout.split("\0").flatMap((raw) => {
+      const match = raw.match(/^(\d+|-)\t(\d+|-)\t(.+)$/);
+      if (!match) return [];
+      const [, added, removed, file] = match;
+      try {
+        safeScope(file);
+      } catch {
+        return [];
+      }
+      if (
+        !code.test(file) ||
+        (this.scope !== "." && file !== this.scope && !file.startsWith(this.scope + "/"))
+      )
+        return [];
+      return [
+        {
+          file,
+          added: added === "-" ? null : Number(added),
+          removed: removed === "-" ? null : Number(removed),
+        },
+      ];
+    });
+    return {
+      rows: rows.slice(page * pageSize, (page + 1) * pageSize),
+      more: rows.length > (page + 1) * pageSize,
+    };
   }
   async gitStatus() {
     const args = [

@@ -1,6 +1,8 @@
 import { inventory, trace, draft, review, digest } from "./coverage.mjs";
-import { investigate, projectJson } from "./investigate.mjs";
-import { batch } from "./batch.mjs";
+import { investigate } from "./investigate.mjs";
+import { scopePath } from "./product-map.mjs";
+import { reviewAsset, assetSnapshot } from "./asset-review.mjs";
+import { batch, recover } from "./batch.mjs";
 import { withSite } from "./static-site.mjs";
 import { validateProbe } from "./probe.mjs";
 
@@ -59,12 +61,20 @@ export async function propose(root, token, options) {
   const uses = trace(inv, token).usages.filter((u) => !u.alias);
   const names = options.question.match(/--[\w-]+/g) ?? [];
   if (options.spec) {
-    const input = await projectJson(inv.root, options.spec);
+    const file = scopePath(options.spec);
+    if (!file.endsWith(".json") || !inv.sources.has(file)) throw Error("Invalid spec input");
+    const input = JSON.parse(inv.sources.get(file));
     if (input.schema === "governui.batch/1") {
-      if (input.token !== token || !options.confirmed || input.confirmed !== digest(input.spec))
+      if (
+        input.token !== token ||
+        (!options.confirmed && !options.batchOnly) ||
+        input.confirmed !== digest(input.spec)
+      )
         throw Error("Invalid binding");
       for (const k of [
         "spec",
+        "confirmed",
+        "checks",
         "framework",
         "registry",
         "previous",
@@ -74,8 +84,26 @@ export async function propose(root, token, options) {
         "decisions",
       ])
         if (input[k] != null) m[k] = input[k];
-      if (input.project !== inv.project || input.source !== inv.source) throw Error("Stale input");
-    } else m.spec = input;
+      if (input.project !== inv.project) throw Error("Stale input");
+      if (input.source !== inv.source) {
+        // A batch stored inside the project cannot hash its own contents.
+        // Check its original scope first, then bind the preview (and any
+        // decisions on the same edits) to the full current snapshot.
+        const source = digest(
+          [...inv.sources].filter(([name]) => name !== file).map(([name, text]) => [name, digest(text)]),
+        );
+        if (input.source !== source) throw Error("Stale input");
+        const prior = review({ ...inv, source }, input);
+        if (prior.errors.length) throw Error("Invalid binding");
+        const current = review(inv, m);
+        m.decisions = Object.fromEntries(
+          prior.cards.flatMap((card, i) => (card.decision ? [[current.cards[i].scope, card.decision]] : [])),
+        );
+      }
+    } else {
+      if (options.batchOnly) throw Error("Expected reviewed batch");
+      m.spec = input;
+    }
     m.origin ||= options.spec;
     if (options.confirmed) m.confirmed = digest(m.spec);
   } else if (names.length === 2 && names[0] === token && names[1] !== token) {
@@ -93,9 +121,9 @@ export async function propose(root, token, options) {
       m.spec.legacyTokens[token] = { replacement: names[1], tier: "T0", role };
     }
   }
-  m.checks = options.checks;
+  if (options.checks) m.checks = [...new Set([...(m.checks ?? []), ...options.checks])];
   m.port = options.port;
-  let simple = !!uses.length;
+  let simple = !!uses.length && (!options.spec || m.functions[0]?.feature === "");
   if (!options.spec || m.functions[0]?.feature === "") {
     const seen = new Set();
     for (const [i, u] of uses.entries()) {
@@ -169,14 +197,48 @@ export async function propose(root, token, options) {
   const proposal = !options.spec && simple && !!m.edits.length;
   if (proposal) m.confirmed = digest(m.spec);
   const cards = review(inv, m).cards;
-  for (const card of cards) {
+  const selected = options.only && new Set(options.only);
+  if (
+    selected &&
+    (!selected.size ||
+      selected.size !== options.only.length ||
+      options.only.some((n) => !Number.isSafeInteger(n) || n < 1 || n > cards.length))
+  )
+    throw Error("Invalid selection");
+  for (const [i, card] of cards.entries()) {
+    if (selected && !selected.has(i + 1)) {
+      m.decisions[card.scope] = { choice: "keep", reason: "outside selected positions" };
+      continue;
+    }
     const decision = options.decisions?.get(card.scope);
     if (decision) m.decisions[card.scope] = decision;
     else if (!card.decision && card.fixable && simple && m.confirmed)
       m.decisions[card.scope] = { choice: "change", reason: "proposed one-to-one static button rule" };
   }
   const p = await batch("preview", root, m);
-  if (inv.gaps.length) p.blocks.push("incomplete consumer inventory");
+  if (proposal) {
+    if (inv.sources.has("spec.json")) {
+      let rules;
+      try {
+        const input = JSON.parse(inv.sources.get("spec.json"));
+        rules = input.schema === "governui.batch/1" ? input.spec : input;
+      } catch {
+        /* Invalid project metadata cannot establish a mapping. */
+      }
+      if (!rules || names.some((name) => rules.canonicalTokens?.[name] || rules.legacyTokens?.[name]))
+        p.blocks.push("review project spec.json before automatic mapping");
+    }
+    const targets = inv.definitions.filter((d) => d.name === names[1]);
+    if (
+      targets.length !== 1 ||
+      targets[0].selector !== ":root" ||
+      !rgb(targets[0].value) ||
+      rgb(targets[0].value) !== staticButton(inv, uses[0])?.expected
+    )
+      p.blocks.push("target binding missing, ambiguous or visually different");
+  }
+  if (selected && cards.some((card, i) => selected.has(i + 1) && p.skipped.includes(card.scope)))
+    p.blocks.push("selected position not executable");
   const pending = proposal || m.functions.some((f) => f.states.some((s) => s.na));
   const rows = [
     ...inv.gaps,
@@ -226,8 +288,10 @@ export async function authorizePlan(root, proposal, approve) {
     spec: m.spec,
     origin: m.origin,
     files: p.files,
+    changes: p.changes,
     asset: m.asset,
     assetDigest: m.assetDigest,
+    assetSnapshot: m.assetSnapshot,
     skipped: p.skipped,
     checks: m.checks,
     coverage: m.functions.map(({ page, module, feature, states }) => ({
@@ -241,7 +305,9 @@ export async function authorizePlan(root, proposal, approve) {
     })),
     recovery: proposal.asset ? "local SVG backup" : "govern-ui recover rollback " + p.id,
   });
-  return ok && (await inventory(root)).source === m.source && digest([m.project, m]) === p.id;
+  if (ok !== true || digest([m.project, m]) !== p.id) return false;
+  const current = await inventory(root);
+  return current.project === m.project && current.source === m.source && !current.gaps.length;
 }
 
 export async function executePlan(root, proposal, action, approve, signal, home) {
@@ -260,7 +326,7 @@ export async function executePlan(root, proposal, action, approve, signal, home)
   const gate = async (kind, details) => {
     signal.throwIfAborted();
     const start = Date.now();
-    return (await approve(kind, details, signal)) && !signal.aborted && Date.now() - start <= 300000;
+    return (await approve(kind, details, signal)) === true && !signal.aborted && Date.now() - start <= 300000;
   };
   try {
     if (
@@ -270,7 +336,9 @@ export async function executePlan(root, proposal, action, approve, signal, home)
       !(await authorizePlan(root, proposal, gate))
     )
       return response("blocked", "没有可执行的已复核计划或授权已失效。");
-    const result = await withSite(root, proposal.m, gate, () => batch(action, root, proposal.m, gate, home));
+    const result = await withSite(root, proposal.m, gate, () =>
+      batch(action, root, proposal.m, gate, home, signal),
+    );
     if (action === "delete")
       return response(
         result.status === "deleted" ? "verified" : "blocked",
@@ -300,12 +368,24 @@ export async function executePlan(root, proposal, action, approve, signal, home)
       result,
     );
   } catch (e) {
-    return response("blocked", "操作已停止。请核对授权、文件差异及已有批次记录。", {
-      id,
-      reason: /^(Cancelled|Expired|Source drift|Unexpected diff)/.test(e.message)
-        ? e.message
-        : "上次操作未完成",
-    });
+    const recovery =
+      id && !proposal.asset
+        ? await recover(root, "status", id, undefined, home).catch(() => undefined)
+        : undefined;
+    const applied = recovery?.files.some((f) => f.state === "after");
+    return response(
+      applied ? "failed" : "blocked",
+      applied
+        ? "源码已变更，复验未完成。请用 recover status 核对批次 " + id
+        : "操作已停止。请核对授权、文件差异及已有批次记录。",
+      {
+        recovery,
+        id,
+        reason: /^(Cancelled|Expired|Source drift|Unexpected diff)/.test(e.message)
+          ? e.message
+          : "上次操作未完成",
+      },
+    );
   }
 }
 
@@ -313,15 +393,27 @@ export async function executePlan(root, proposal, action, approve, signal, home)
 // file contents and only offer a trial when a single static matrix is known.
 export async function inspectAsset(root, name, options) {
   const inv = await inventory(root);
-  if (!name || !options.question.includes(name) || !/^([\w./-]+)$/.test(name)) throw Error("Name required");
-  const matches = inv.assets.filter(
-    (f) => f === name || f.endsWith("/" + name) || f.endsWith("/" + name + ".svg"),
-  );
-  const item = name.startsWith("--") ? name : matches.length === 1 ? matches[0] : undefined;
-  const findings = item ? await batch("assets", root, { asset: item }) : { action: "investigate", matches };
+  if (!name || !options.question.includes(name)) throw Error("Name required");
+  const findings = await reviewAsset(inv, name);
+  if (findings.kind === "token") {
+    const { tokenImpact } = await import("./token-impact.mjs");
+    const impact = await tokenImpact(root, name, { signal: options.signal, to: findings.replacement?.name });
+    if (impact.comparison?.decision === "retain") findings.action = "retain";
+    findings.impact = {
+      counts: impact.counts,
+      decision: impact.decision,
+      comparison: impact.comparison,
+      paths: impact.paths
+        .slice(0, 40)
+        .map((p) => ({ page: p.page, module: p.module, feature: p.feature, states: p.states })),
+    };
+  }
+  const item = findings.name;
+  const matches = findings.matches ?? [item];
   let proposal;
   const tokens = [...new Set(inv.refs.filter((r) => !r.alias).map((r) => r.name))];
   if (
+    !findings.blockers.length &&
     findings.action === "trial" &&
     tokens.length === 1 &&
     inv.icons.has(item) &&
@@ -336,22 +428,38 @@ export async function inspectAsset(root, name, options) {
       !map.counts.red &&
       map.counts.yellow
     ) {
+      if (m.source !== inv.source || m.project !== inv.project) throw Error("Asset drift");
       m.asset = item;
+      m.assetSnapshot = await assetSnapshot(inv);
       m.assetDigest = digest(inv.icons.get(item));
       proposal = { m, p: { ...p, id: digest([m.project, m]), files: [], blocks: [] }, asset: true };
     }
   }
+  if (!proposal && !findings.blockers.length) {
+    findings.action = "investigate";
+    findings.reason = "incomplete-static-matrix";
+    findings.blockers.push(findings.reason);
+  }
+  const labels = {
+    retain: "保留",
+    investigate: "待查",
+    merge: "核对重复项，暂不合并",
+    migrate: "迁移前保留",
+    trial: proposal ? "可申请试删" : "待查",
+  };
   return {
     proposal,
     observation: {
       tool: "assets",
       status: proposal || findings.action === "retain" ? "static" : "partial",
-      message: "资产建议 " + findings.action + (proposal ? "，仅可请求隔离试删。" : "，保留原文件。"),
+      message: "资产建议 " + labels[findings.action] + (proposal ? "，仅可请求隔离试删。" : "，保留原文件。"),
       counts: {
         matches: matches.length,
         trial: proposal ? 1 : 0,
         risks: findings.risks?.length ?? 0,
         references: findings.references?.length ?? findings.usages?.length ?? 0,
+        duplicates: findings.duplicates.length,
+        affected: findings.affected.length,
       },
       evidence: [findings],
       omitted: 0,

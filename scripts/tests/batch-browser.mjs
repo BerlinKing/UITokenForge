@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { mkdtemp, writeFile, readFile, mkdir, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { assetCommand } from "../lib/asset-command.mjs";
 import { batch } from "../lib/batch.mjs";
 import { digest, inventory, review, checklist } from "../lib/coverage.mjs";
 import { consumers } from "../lib/assets.mjs";
@@ -122,11 +123,17 @@ try {
   await assert.rejects(run("delete", async (kind) => kind !== "delete"));
   await access(icon);
   const page = path.join(root, "index.html");
-  // Encoded URL evades a plain stem search. The isolated run must catch the 404.
+  // Resolve encoded references before requesting any browser permission.
   await writeFile(page, html + '<img src="/src/icons/%6fbsolete.svg">');
   const changed = await inventory(root);
+  assert.equal(
+    (await batch("delete", root, { ...m, source: changed.source }, async () => assert.fail(), dir)).status,
+    "blocked",
+  );
+  // A separate missing resource must still prevent deletion.
+  await writeFile(page, html + '<img src="/missing.png">');
   await assert.rejects(
-    batch("delete", root, { ...m, source: changed.source }, async () => true, dir),
+    batch("delete", root, { ...m, source: (await inventory(root)).source }, async () => true, dir),
     /Incomplete/,
   );
   await access(icon);
@@ -142,9 +149,42 @@ try {
     watcher.close();
   }
   await writeFile(page, html);
-  assert.equal((await run("delete")).status, "deleted");
+  const other = path.join(root, "src/icons/sibling.svg");
+  await writeFile(other, '<svg id="sibling"/>');
+  await assert.rejects(
+    run("delete", async (kind) => {
+      if (kind === "delete") await writeFile(other, '<svg id="updated"/>');
+      return true;
+    }),
+    /Asset drift/,
+  );
+  await access(icon);
+  let backupId;
+  const receipt = await run("delete", async (kind, details) => {
+    if (kind === "delete") backupId = details.backupId;
+    return true;
+  });
+  assert.equal(receipt.id, backupId);
+  assert.equal(receipt.status, "deleted");
+  assert.equal(receipt.post, receipt.baseline);
+  assert.equal(receipt.verified, 2);
   await assert.rejects(access(icon));
   assert.equal((await run("delete")).status, "blocked");
+  const recover = (action, approve = async () => assert.fail()) =>
+    assetCommand(root, [action, receipt.id], { home: dir, approve });
+  assert.equal((await recover("status")).status, "missing");
+  await assert.rejects(
+    recover("restore", async () => false),
+    /Cancelled/,
+  );
+  await assert.rejects(access(icon));
+  await writeFile(icon, "user content");
+  assert.equal((await recover("restore")).status, "conflict");
+  assert.equal(await readFile(icon, "utf8"), "user content");
+  await rm(icon);
+  assert.equal((await recover("restore", async (kind) => kind === "restore icon")).status, "restored");
+  assert.equal((await recover("restore")).status, "present");
+  assert.equal(await readFile(icon, "utf8"), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
   console.log("Browser batch, resume, rollback, drift and isolated asset checks passed.");
 } finally {
   server.closeAllConnections();

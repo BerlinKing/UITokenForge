@@ -77,7 +77,7 @@ test("source access is explicit, range limited and revoked without history spill
           }
           assert.ok(
             req.tools.every((t) =>
-              ["list_directory", "files", "read_file", "references", "search"].includes(t.name),
+              ["list_directory", "files", "read_file", "references", "search", "glob", "regex", "definition", "symbol_references"].includes(t.name),
             ),
           );
           if (n === 6) assert.match(JSON.stringify(req.messages), /源码问题/);
@@ -193,6 +193,9 @@ test("hidden-state follow-up reaches non-page components, sharing counts only", 
   assert.match(result.message, /canManagePlan/);
   assert.match(result.message, /EditDialog/);
   assert.doesNotMatch(output, /Hidden|canManagePlan|EditDialog/);
+  const leads = JSON.parse(output).leads;
+  assert.deepEqual(leads.map(l => l.kind), ["dialog", "context", "permission"]);
+  assert.ok(leads.every(l => /^F[a-f0-9]{18}$/.test(l.handle)));
 });
 
 test("range correction and one citation repair stay inside the original read-only task", async (t) => {
@@ -223,6 +226,9 @@ test("range correction and one citation repair stay inside the original read-onl
           }
           if (n === 4) return done("unsupported evidence [E3:77]");
           assert.equal(req.tools.length, 0);
+          assert.deepEqual(req.messages.map(m => m.role), ["system", "user"]);
+          const recap = JSON.parse(req.messages[1].content);
+          assert.deepEqual(recap.excerpts, [{file:"view.ts", lines:["[E3:1] const heading = 'Hello';"]}]);
           return done("标题为 Hello [E3:1]");
         },
       }),

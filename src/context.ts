@@ -85,3 +85,50 @@ export function explain(
     return "回答没有可核查的证据引用，以下仅展示工具结果。";
   }
 }
+
+// Compact only old, completed tool results. Preserve provider call/result
+// pairing, reasoning items, recent handles, evidence IDs and authorization.
+export function compactTranscript(messages: Message[], remaining: number): Message[] {
+  const bytes = Buffer.byteLength(JSON.stringify(messages));
+  if (bytes <= Math.max(6000, Math.min(24000, remaining * 2))) return [...messages];
+  let start = messages.length - 1;
+  while (start >= 0 && messages[start].role !== "call") start--;
+  while (start > 0 && messages[start - 1].role === "call") start--;
+  return messages.map((m, i) => {
+    if (m.role !== "result" || i >= start || m.output.length < 600) return m;
+    const result = JSON.parse(m.output);
+    if (!result.receipt || !result.counts) return m;
+    const { receipt, status, counts, claims, more, nextPage } = result;
+    return {
+      ...m,
+      output: JSON.stringify({ receipt, status, counts, claims, more, nextPage, compacted: true }),
+    };
+  });
+}
+
+// Keep numbered lines intact and distribute space across files so a large
+// stylesheet cannot evict the button and its callers from the final answer.
+export function compactExcerpts(excerpts: { file: string; lines: string[] }[], remaining: number) {
+  const budget = Math.max(512, Math.min(24000, (remaining - 800) * 2));
+  if (Buffer.byteLength(JSON.stringify(excerpts)) <= budget) return { excerpts };
+  const selected = excerpts.map(({ file }) => ({ file, lines: [] as string[] }));
+  let left = budget;
+  let omittedLines = 0;
+  for (let n = 0; n < Math.max(...excerpts.map((e) => e.lines.length)); n++) {
+    for (const [i, entry] of excerpts.entries()) {
+      const line = entry.lines[n];
+      if (!line) continue;
+      const size =
+        Buffer.byteLength(JSON.stringify(line)) +
+        1 +
+        (selected[i].lines.length ? 0 : Buffer.byteLength(JSON.stringify(selected[i])) + 1);
+      if (size > left) {
+        omittedLines++;
+        continue;
+      }
+      selected[i].lines.push(line);
+      left -= size;
+    }
+  }
+  return { excerpts: selected.filter((e) => e.lines.length), omittedLines };
+}

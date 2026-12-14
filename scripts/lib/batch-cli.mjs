@@ -13,7 +13,9 @@ export async function batchCli([action, root, input, ...extra]) {
     result.blocks?.length ||
     result.errors?.length ||
     result.accepted === false ||
-    ["restored", "verification-failed", "blocked", "baseline-blocked"].includes(result.status)
+    ["recovery-required", "restored", "verification-failed", "blocked", "baseline-blocked"].includes(
+      result.status,
+    )
   )
     process.exitCode = 2;
 }

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { PageNote } from "./product.js";
 import type { PageProgress } from "./survey.js";
 import { CliError, type Message } from "./provider.js";
 
@@ -28,6 +29,12 @@ export async function projectMemory(directory: string, channel: string, home = h
     const { inventoryFiles } = await import(new URL("../scripts/lib/sweep/init.mjs", import.meta.url).href);
     const files = await inventoryFiles(root);
     const hash = createHash("sha256");
+    const { aliasResolver } = await import(new URL("../scripts/lib/product-map.mjs", import.meta.url).href);
+    const parsed = new Map();
+    const aliases = aliasResolver(root, parsed);
+    for (const folder of new Set<string>(files.codeFiles.map((f: string) => path.dirname(f))))
+      await aliases(path.join(folder, "index.ts"));
+    hash.update(JSON.stringify([...parsed].sort(([a], [b]) => a.localeCompare(b))));
     const configs = new Set(["tsconfig.json", "package.json"]);
     for (const file of files.codeFiles) {
       for (let dir = path.dirname(file); dir !== "."; dir = path.dirname(dir)) {
@@ -76,9 +83,17 @@ export async function projectMemory(directory: string, channel: string, home = h
     }
     return data;
   }
-  async function save(history: Message[], selection?: Selection, progress?: PageProgress) {
+  async function save(
+    history: Message[],
+    selection?: Selection,
+    progress?: PageProgress,
+    notes: PageNote[] = [],
+    shown: string[] = [],
+  ) {
     await check();
     const next = {
+      notes,
+      shown: shown.slice(-20000),
       progress: progress && { total: progress.total, completed: progress.completed },
       selection,
       schema: "governui.session/1",
@@ -95,6 +110,39 @@ export async function projectMemory(directory: string, channel: string, home = h
   return {
     project,
     save,
+    async shown(): Promise<string[]> {
+      const items = (await load())?.shown ?? [];
+      if (
+        !Array.isArray(items) ||
+        items.length > 20000 ||
+        !items.every((v) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))
+      )
+        throw new CliError("stale");
+      return items;
+    },
+    async notes(): Promise<PageNote[]> {
+      const notes = (await load())?.notes ?? [];
+      if (
+        !Array.isArray(notes) ||
+        notes.length > 500 ||
+        !notes.every(
+          (n) =>
+            typeof n?.id === "string" &&
+            /^[a-f0-9]{16}$/.test(n.id) &&
+            typeof n.revision === "string" &&
+            /^[a-f0-9]{64}$/.test(n.revision) &&
+            (n.parts === undefined ||
+              (Array.isArray(n.parts) &&
+                n.parts.length === 5 &&
+                n.parts.every((part: unknown) => typeof part === "string" && /^[a-f0-9]{64}$/.test(part)))) &&
+            typeof n.note === "string" &&
+            n.note.length <= 300 &&
+            !/[\x00-\x1f]/.test(n.note),
+        )
+      )
+        throw new CliError("stale");
+      return notes.map(({ id, revision, note, parts }) => ({ id, revision, note, parts }));
+    },
     async checkpoint(): Promise<PageProgress | undefined> {
       const p = (await load())?.progress;
       if (!p) return;

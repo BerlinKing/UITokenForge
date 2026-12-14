@@ -23,6 +23,11 @@ import { readJson } from "./lib/utils.mjs";
 
 function usage() {
   return `Usage:
+  govern.mjs asset inspect|delete <repo> <name> [--plan <id>]
+  govern.mjs asset status|restore <repo> <backup-id>
+  govern.mjs migrate preview|verify|apply <repo> --old --new [--spec <reviewed-batch.json>] [--only 1,3] [--url <url> | --serve-port <port>] [--checks test,build] [--plan <id>]
+  govern.mjs token <repo> --variable [--to --target] [--scope <path>] [--spec <relative.json>] [--json]
+  govern.mjs design <repo> [--scope <path>] [--spec <relative.json>] [--filter <term>] [--json]
   govern.mjs map <repo> [--scope <path>] [--recon <element-scope.json>] [--previous <map.json>] [--json]
   govern.mjs changes <repo> [--scope <path>] [--base <revision>] [--staged] [--json]
   govern.mjs plan <repo> --task '<JSON>' [--json]
@@ -87,7 +92,15 @@ async function main() {
     return;
   }
 
-  if (command === "map" || command === "changes") {
+  if (command === "asset") {
+    const { assetCli } = await import("./lib/asset-command.mjs");
+    return assetCli(args.slice(1));
+  }
+  if (command === "migrate") {
+    const { migrationCli } = await import("./lib/migration.mjs");
+    return migrationCli(args.slice(1));
+  }
+  if (command === "map" || command === "changes" || command === "design" || command === "token") {
     const { runLocal } = await import("./lib/local-command.mjs");
     await runLocal(args);
     return;

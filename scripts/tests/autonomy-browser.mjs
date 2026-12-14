@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { createServer } from "node:http";
 import { askAgent } from "../../dist/agent.js";
 import { replay } from "../../dist/provider.js";
+import { assetCommand } from "../lib/asset-command.mjs";
 import { recover } from "../lib/batch.mjs";
 const dir = await mkdtemp(path.join(tmpdir(), "agent-browser-"));
 const root = path.join(dir, "site");
@@ -72,13 +73,37 @@ try {
   const r = await run({ decisions });
   assert.equal(r.status, "failed", JSON.stringify(r.observations.at(-1)).slice(0, 600));
   const { id, failed } = r.observations.at(-1).evidence[0];
-  assert.deepEqual(failed, ["1-dark"]);
+  assert.deepEqual(failed, ["1-dark", "2-dark"]);
+  const { visual } = r.observations.at(-1).evidence[0];
+  const changed = visual.cases.find((c) => c.id === "1-dark"),
+    shifted = visual.cases.find((c) => c.id === "2-dark");
+  assert.ok(changed.pixels.changed > 0);
+  assert.ok(changed.reasons.includes("pixels"));
+  assert.equal(shifted.scope, "retained");
+  assert.deepEqual(shifted.reasons, ["layout"]);
+  assert.equal(shifted.pixels.changed, 0);
+  assert.notEqual(shifted.beforeBox.x, shifted.afterBox.x);
+  assert.match(await readFile(visual.report, "utf8"), /12 \/ 14 项通过/);
+  const diff = await readFile(path.join(visual.directory, changed.pixels.diff + ".png"));
+  assert.equal(diff.readUInt32BE(16), Math.ceil(changed.afterBox.width));
   assert.deepEqual(gates, ["review plan and exemptions", "browser", "apply", "run project code locally"]);
   const after = css.replace("var(--old)", "var(--new)");
   assert.equal(await readFile(file, "utf8"), after);
   regression = false;
   const resume = () => recover(root, "resume", id, approve, dir);
+  const baselineFile = path.join(visual.directory, changed.before + ".png");
+  const original = await readFile(baselineFile);
+  await writeFile(baselineFile, "corrupt");
+  await assert.rejects(resume(), /Screenshot drift/);
+  await writeFile(baselineFile, original);
   assert.equal((await resume()).status, "verified");
+  const status = await recover(root, "status", id, undefined, dir);
+  assert.equal(status.previousVisual[0].report, visual.report);
+  assert.notEqual(status.visual.report, visual.report);
+  assert.equal(
+    status.visual.cases.every((c) => c.status === "passed"),
+    true,
+  );
   assert.equal(await readFile(file, "utf8"), after);
   await writeFile(file, after + " ");
   await assert.rejects(resume(), /drift/);
@@ -118,9 +143,21 @@ try {
   assert.equal((await cleanup(async () => false)).status, "blocked");
   assert.ok(await readFile(icon, "utf8"));
   gates.length = 0;
-  assert.equal((await cleanup(approve)).status, "verified");
+  const deleted = await cleanup(approve);
+  assert.equal(deleted.status, "verified");
   assert.deepEqual(gates, ["review plan and exemptions", "isolated trial and local browser", "delete"]);
   await assert.rejects(readFile(icon), { code: "ENOENT" });
+  const backupId = deleted.observations.at(-1).evidence[0].id;
+  assert.equal((await assetCommand(root, ["restore", backupId], { home: dir, approve })).status, "restored");
+  const { plan } = await assetCommand(root, ["inspect", "obsolete.svg"]);
+  const command = ["delete", "obsolete.svg", "--plan", plan];
+  const receipt = await assetCommand(root, command, { home: dir, approve });
+  assert.equal(receipt.status, "deleted");
+  assert.equal(receipt.verified, 14);
+  assert.equal(
+    (await assetCommand(root, command, { home: dir, approve: async () => assert.fail() })).status,
+    "blocked",
+  );
   console.log("Agent baseline, selective apply, dark regression, engineering, resume and rollback passed");
 } finally {
   server.closeAllConnections();

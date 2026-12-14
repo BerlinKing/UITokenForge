@@ -93,6 +93,57 @@ try {
     run(bin, "--version").trim(),
     JSON.parse(await readFile(path.join(root, "package.json"))).version,
   );
+  const design = JSON.parse(run(bin, "design", ".", "--json"));
+  assert.equal(design.independent.length, 1);
+  assert.deepEqual(
+    design,
+    JSON.parse(run(process.execPath, path.join(installed, "scripts/govern.mjs"), "design", ".", "--json")),
+  );
+  const impact = JSON.parse(run(bin, "token", ".", "--color-action", "--json"));
+  assert.equal(impact.paths.length, 2);
+  assert.deepEqual(
+    impact,
+    JSON.parse(
+      run(
+        process.execPath,
+        path.join(installed, "scripts/govern.mjs"),
+        "token",
+        ".",
+        "--color-action",
+        "--json",
+      ),
+    ),
+  );
+  const site = path.join(temp, "migration");
+  await mkdir(site);
+  await writeFile(
+    path.join(site, "index.html"),
+    '<link rel="stylesheet" href="/app.css"><button>Save</button>',
+  );
+  await writeFile(path.join(site, "app.css"), ":root{--old:red;--next:red}button{color:var(--old)}");
+  await mkdir(path.join(site, "src/icons"), { recursive: true });
+  await writeFile(path.join(site, "src/icons/obsolete.svg"), "<svg/>");
+  const initial = await snapshot(site);
+  const asset = JSON.parse(run(bin, "asset", "inspect", site, "obsolete.svg"));
+  assert.equal(asset.findings.action, "trial");
+  for (const cmd of [[bin], [process.execPath, path.join(installed, "scripts/govern.mjs")]]) {
+    assert.deepEqual(JSON.parse(run(...cmd, "asset", "inspect", site, "obsolete.svg")), asset);
+    assert.throws(
+      () => run(...cmd, "asset", "delete", site, "obsolete.svg", "--plan", asset.plan),
+      (e) => e.status === 2 && JSON.parse(e.stdout).reason === "terminal-required",
+    );
+  }
+  const params = [site, "--old", "--next", "--serve-port", "3000"];
+  const plan = JSON.parse(run(bin, "migrate", "preview", ...params));
+  assert.equal(plan.status, "preview");
+  for (const cmd of [[bin], [process.execPath, path.join(installed, "scripts/govern.mjs")]]) {
+    assert.deepEqual(JSON.parse(run(...cmd, "migrate", "preview", ...params)), plan);
+    assert.throws(
+      () => run(...cmd, "migrate", "apply", ...params, "--plan", plan.id),
+      (e) => e.status === 2 && JSON.parse(e.stdout).status === "blocked",
+    );
+  }
+  assert.equal(await snapshot(site), initial);
   const draft = JSON.parse(run(bin, "batch", "draft", ".", "--color-action"));
   assert.equal(draft.functions.length, 2);
   const input = path.join(temp, "draft.json");

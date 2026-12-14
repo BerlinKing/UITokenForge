@@ -1,4 +1,4 @@
-import { CliError, type ModelRequest, type ModelReply, type Provider } from "./provider.js";
+import { reportedUsage, CliError, type ModelRequest, type ModelReply, type Provider } from "./provider.js";
 
 export function alternative(kind: "anthropic" | "compatible", endpoint: string, key: string, send = fetch): Provider {
   const claude = kind === "anthropic";
@@ -31,15 +31,16 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
         && req.model === "deepseek-flash";
       const request = {
         ...(flash ? { thinking: { type: "disabled" } } : {}),
-        model: req.model, messages, max_tokens: 1024, system: system.length ? system.join("\n") : undefined,
+        model: req.model, messages, max_tokens: Math.min(1024,req.maxOutputTokens ?? 1024), system: system.length ? system.join("\n") : undefined,
         tools:req.tools.length ? req.tools.map(t => claude ? {name:t.name, description:t.description, input_schema:t.parameters} : {type:"function",function:t}) : undefined,
-        tool_choice: !req.tools.length ? undefined : claude ? {type:req.forceTool ? "tool" : "auto", name:req.forceTool, disable_parallel_tool_use:true} :
+        tool_choice: !req.tools.length ? undefined : claude ? {type:req.forceTool ? "tool" : "auto", name:req.forceTool, disable_parallel_tool_use:!req.parallel} :
           req.forceTool ? {type:"function",function:{name:req.forceTool}} : "auto",
       };
       const controller = new AbortController();
       const stop = () => controller.abort();
       signal?.addEventListener("abort",stop,{once:true});
       const timer = setTimeout(stop,30000);
+      let usage:ModelReply["usage"];
       try {
         signal?.throwIfAborted();
         const headers = new Headers({"content-type":"application/json"});
@@ -48,11 +49,13 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
           headers.set("x-api-key",key);
         } else headers.set("Authorization","Bearer "+key);
         const response = await send(endpoint,{headers,method:"POST",signal:controller.signal,redirect:"error",body:JSON.stringify(request)});
+        const data = await response.json().catch(()=>null) as Record<string,any> | null;
+        usage=reportedUsage(data,kind);
         if ([401,403].includes(response.status)) throw new CliError("auth");
         if (response.status===429) throw new CliError("limit");
         if (response.status>=500) throw new CliError("service");
         if (!response.ok) throw new CliError("invalid");
-        const data = await response.json() as Record<string, any>;
+        if (!data) throw new CliError("response");
         const reply:ModelReply = {text:"",calls:[]};
         const message = data.choices?.[0]?.message;
         const blocks = claude ? data.content : message?.tool_calls ?? [];
@@ -66,14 +69,12 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
           if (![name,args,item.id].every(v=>typeof v==="string" && v)) throw new CliError("response");
           reply.calls.push({role:"call",id:item.id,name,arguments:args});
         }
-        const input = data.usage?.[claude ? "input_tokens" : "prompt_tokens"];
-        const output = data.usage?.[claude ? "output_tokens" : "completion_tokens"];
-        if (Number.isSafeInteger(input) && Number.isSafeInteger(output)) reply.usage = {input,output};
+        if(usage)reply.usage=usage;
         return reply;
       } catch (e) {
         if (signal?.aborted) throw new CliError("cancelled");
         if (controller.signal.aborted) throw new CliError("timeout");
-        if (e instanceof CliError) throw e;
+        if (e instanceof CliError) {e.usage=usage;throw e;}
         throw new CliError("network");
       } finally {
         clearTimeout(timer);

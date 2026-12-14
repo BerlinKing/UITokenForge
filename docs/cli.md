@@ -61,6 +61,57 @@ node dist/cli.js ask "迁移 --old 到 --new" --project "$site" --serve-port 300
 - 恢复时在可信终端执行 `govern-ui recover resume 批次号 目录` 或 `govern-ui recover rollback 批次号 目录`，无需模型连接。复验先核对实际前后像，拒绝覆盖后续人工编辑。日志保留历史检查与失败状态。
 - 先问“obsolete.svg 还能删吗？”。确认后可用 `--execute delete` 或 `/execute delete 清理 obsolete.svg`。自动试删只支持具备单一可验证 Token 矩阵、无脚本且没有引用或动态风险的静态站点内部 SVG。确认隔离试删后还需单独确认删除。公共导出和 Token 定义保留。
 
+## 按预览选择迁移位置
+
+`migrate` 全程在本机工作，不需要模型或 API Key。下面沿用上面的临时静态站点。第一条命令列出全部位置，第二条只选择编号 1。若要改多处，用 `--only 1,3`。不传时按计划中的决定执行。
+
+```sh
+node dist/cli.js migrate preview "$site" --old --new --serve-port 3000
+node dist/cli.js migrate preview "$site" --old --new --serve-port 3000 --only 1
+```
+
+核对 `cards` 中的使用方及 `changes` 中从 1 开始的行列。只有 `status` 为 `preview` 时才继续。将第二条预览的 `id` 填入下方变量。核查基线可单独运行 `verify`。申请写入用 `apply`，每次都会重新采集基线。
+
+```sh
+plan_id='替换为选定范围的完整预览指纹'
+node dist/cli.js migrate verify "$site" --old --new --serve-port 3000 --only 1 --plan "$plan_id"
+node dist/cli.js migrate apply "$site" --old --new --serve-port 3000 --only 1 --plan "$plan_id"
+```
+
+- 已有站点用 `--url http://127.0.0.1:3000/` 替代 `--serve-port 3000`。可在预览时附加 `--checks test,build,type-check`，核对项目脚本和生命周期钩子后单独批准。没有配置检查时，浏览器通过不能证明工程检查通过。
+- 预览指纹绑定项目、源码、选择、规则和验证参数。参数变化要重新预览。拒绝或取消会停止后续动作。批准写入后再拒绝工程检查，之前已写入的代码会保留，需按回执对账。非交互环境无法批准。
+- 自动路径要求简单静态按钮、可唯一定位的 CSS 引用、可核对的等色绑定。涉及已有项目规则、复杂状态或 TSX 时，使用 `migrate preview 项目目录 --old --new --spec review.json`。这里的输入是按下文 batch 约定生成的 `governui.batch/1` 清单，附已核验规范、逐位置决定和本机浏览器用例。项目内清单的原始源码摘要排除清单自身，新预览会把清单也纳入指纹。不会自动补签缺失的决定。保留批次要求的工程检查。无法执行时查看 `blocks` 和反查摘要。
+- Skill 脚本入口为 `node scripts/govern.mjs migrate`，其余参数相同。完整项目范围的匿名 chat 可输入 `/migrate preview --old --new --url http://127.0.0.1:3000/ --only 1`，复验与应用同样携带 `--plan`。这些本地命令不向模型发送参数。
+- 执行日志在用户主目录的 `.govern-ui/batches`，含计划、文件前后内容与验证摘要。用下列命令单独核对，`before` 表示符合写前内容，`after` 表示已是计划结果，`conflict` 表示两者都不匹配。历史结果 `lastStatus` 与当前文件状态分列。续跑和回滚分别核权，回滚展示反向替换。不要在冲突时覆盖人工修改。
+
+```sh
+node dist/cli.js recover status "$plan_id" "$site"
+node dist/cli.js recover resume "$plan_id" "$site"
+node dist/cli.js recover rollback "$plan_id" "$site"
+```
+
+## 实景对照与差异图
+
+`migrate verify`、`batch verify` 和 `/verify-page` 只在内存中检查。新批次申请写入时，终端会列出留证目录、截图范围和遮罩。确认页面内容适合保存在本机后再批准。基线在源码写入前落盘，缺图、控件不可见或绑定不符会停止写入。历史仅有摘要的批次不能补出原始截图。
+
+对已有用例，可按需增加以下字段。页面验证沿用原有必填的角色和数据选择器。批次中配置选择器才会核对对应文本，未配置时角色与数据仅作为清单说明。
+
+```json
+{
+  "motion": "reduce",
+  "roleSelector": "#role",
+  "dataSelector": "#data",
+  "masks": [
+    { "selector": ".live-clock", "reason": "每秒更新的时间" }
+  ]
+}
+```
+
+- 每个用例使用独立 Chromium 上下文。时区为 UTC，设备像素比为 1，`motion` 默认为 `no-preference`，可选 `reduce`。截图禁用动画，只比较稳定画面。使用类名切换主题时，在 `steps` 里执行切换并指定 `themeSelector` 验证实际主题。
+- 默认遮罩包括输入框、文本域、选择框、可编辑内容、带 `data-govern-private` 的元素、iframe、视频及 canvas。其他敏感内容需自己标记。额外遮罩使用 CSS 选择器并注明理由，不能遮盖目标本身或祖先。仅采集控件，单张每边最多 4096 像素且不超过 16 MiB，每轮去重后最多 32 MiB。
+- 写后返回的 `visual.report` 是本地 HTML 路径，旁边的 PNG 以摘要命名。对照页优先列出失败和未验证项，红色表示像素不同。当前仅支持外观不变的迁移，零像素容差。即使颜色与像素相同，位置发生变化也会失败。页面未加载、条件不可达和源码漂移不算通过。
+- 运行 `govern-ui recover status 批次号 项目目录` 查看 `visual.cases`、`previousVisual` 与 `visualSourceCurrent`。后者只核对可扫描的源码版本，不代表本地服务仍运行同一构建。复验前会校验已有基线摘要，不能用新截图替代丢失的基线。工程检查结果在 `checks` 中独立返回。实景通过不代表人工设计验收，也不代表未列出的页面和交互已验证。
+
 ## 测试 OpenAI 连接
 
 在终端运行 `node dist/cli.js connect` 或已安装的 `govern-ui connect`。提供账户可用且支持函数调用的模型 ID，确认发送后输入 API Key。按 Ctrl+C 可取消。未提供命令时，交互终端显示启动引导，非交互环境显示帮助。
@@ -94,7 +145,7 @@ node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scri
 
 ## 只读调查与连续提问
 
-使用 `govern-ui chat --project <目录>` 开始会话，输入 /reset 清空上下文或 /exit 退出。模型可获得首轮、最近三轮、相关问题和最近一次颜色调查的状态，仍需避免在问题中输入私有信息。一次性查询可用 `govern-ui ask "检查本次改动" --project <目录> --json --allow-network`。授权覆盖当前调查或当前对话。无进展时停止，模型服务错误最多重试一次。单次问题预算默认为 16000 个 Token，可用 --max-tokens 调整，会话为 48000 个，按每次响应后的实际用量或估算值检查，不能作为硬性金额上限。
+使用 `govern-ui chat --project <目录>` 开始会话，输入 /reset 清空上下文或 /exit 退出。模型可获得首轮、最近三轮、相关问题和最近一次颜色调查的状态，仍需避免在问题中输入私有信息。一次性查询可用 `govern-ui ask "检查本次改动" --project <目录> --json --allow-network`。授权覆盖当前调查或当前对话。无进展时停止，模型服务错误最多重试一次。单次问题预算默认为 16000 个 Token，可用 --max-tokens 调整，会话为 48000 个，按每次响应后的实际用量或估算值检查。显式指定单轮预算时，请求前还会按输入大小预留 Token，并限制输出。长对话保留工具调用配对及最近回执，按剩余预算压缩旧回执。源码总结按轮次从各片段选取完整的带编号行。
 
 宿主固定 --scope、--base、--staged、--recon 和 --spec 等参数。项目发现、地图、Git 增量、元素调查及 Sweep 仅向模型回传计数。recon 需要相对项目路径的元素范围文件，Sweep 需要 --spec 和 --confirmed-spec 表明本轮使用已核验的规范。缺少输入时返回 blocked。原始证据仅在本地展示，每个调查最多展示 50 条。指定 --at 时仅开放颜色追踪。
 
@@ -116,15 +167,110 @@ chat 默认只在内存运行。--remember 或 /save 将最近至多 24 轮问�
 在普通 chat 中提问「帮我梳理产品页面和功能」，或直接输入 `/next`。每批最多展开 8 个入口，共用 16 次本地源码读取预算。已展开表示读到了页面实现或候选入口，仍可能缺少组件、动态路由和运行时状态。
 
 - `/progress` 重新核对当前进度。`/next` 或「下一批」继续读取待查入口。页面调查未完成时可直接回复「继续」。
-- `/knowledge` 查看本地页面地图。`/knowledge Settings` 按入口、实现路径、路由或组件名筛选，查看直接组件及弹窗、右键、权限候选位置。上述本地命令不请求模型。
+- `/tasks` 在本地查看上一轮计划、回执和缺口，不请求模型。调查中模型可用 `task_list` 复查当前进度。
+- `/knowledge` 查看本地页面地图和页面 ID。可按入口、模块、路由、组件、操作、事件处理函数、状态、翻译键和 Token 筛选。例如 `/knowledge menuRename` 查看重命名菜单和调用链，`/knowledge 权限` 查找权限线索。每页沿 JSX 最多追踪 12 层、512 个组件节点。已解析的导出按文件和组件去重，无法定位时降级到文件。筛选结果包含操作 ID、条件状态 ID、本地处理函数、条件样式和部分 React 弹窗的确认回调。每个事件最多沿本地调用深入 3 层、8 个函数、24 个调用位置。文件内 Token 仍需核对实际控件。筛选后显示七类 34 项清单，黄色表示发现源码候选，红色表示证据不足。静态分析不会自动判绿或判白。实景结果见下方「页面回调和实景清单」。
+- `/gaps` 每次列出最多 5 处新缺口。优先检查路由、导出以及共享依赖。重复追问隐藏交互时，各类优先列出新位置。保存会话时仅为这些进度记录保留最近 20,000 个版本摘要。文件变化后重新列出，展示不等于解决。
+- `/note ID 说明` 为刚查看的页面、功能或状态记录或替换一条本地说明，最多 300 字。先用 `/knowledge menuRename` 等筛选，再复制目标行末的 16 位 ID。可用 `/knowledge ID` 复核。功能和状态按控件、条件、处理函数、样式、调用链逐项比较摘要，不保存旧版源码。不要填写凭据。默认仅本次会话可见，随 `/save`、`/pause` 或 `--remember` 保存，通过 `--resume` 恢复。入口消失或版本变化时，旧说明停用。核对新版地图后再次输入 `/note` 更新。备注不发送给模型，也不授予操作权限。`/forget` 删除会话和备注。上述本地命令不请求模型。
 - `/pause` 保存普通会话并退出。下次用相同 chat 参数加 `--resume`。如需再次保存进度，用 `/pause`、`/save` 或 `--remember`。源码调查需先 `/revoke`。
 - 进度字段仅保存入口总数和已展开页面的版本摘要。恢复时从本地重新建立地图，按入口、路由注册和已解析的传递依赖核对版本。未解析的动态依赖仍需人工或实景核对。普通会话中的提问仍会按上文规则保存。
 
 connect、ask 和 chat 支持 --provider anthropic（ANTHROPIC_API_KEY、ANTHROPIC_MODEL）或 --provider compatible（GOVERN_UI_COMPAT_URL 为 HTTPS 基址，GOVERN_UI_COMPAT_MODEL 为模型 ID）。兼容服务可以交互输入 Key，环境变量 GOVERN_UI_COMPAT_KEY 还须将 GOVERN_UI_COMPAT_KEY_ENDPOINT 设为基址加 /chat/completions 的完整地址。OpenAI 设置和凭据不会被这些服务继承。其他端点目前不保存密钥。模型用量以输入输出 Token 为准，不推断服务商实际账单。
 
-在 chat 使用 /usage 查看会话输入、输出、估算用量。ask --json 返回单轮 usage。可选填 GOVERN_UI_INPUT_USD_PER_MILLION 和 GOVERN_UI_OUTPUT_USD_PER_MILLION，单位为美元每百万 Token。缺任一单价或用量不完整时 usdEstimate 为 null。估算不含工具费用、缓存差价或失败请求。
+调查工具沿用当前授权范围。`glob` 匹配相对路径，支持 `*`、`**`、`?`、`{ts,tsx}`。`regex` 使用 RE2 逐行匹配。`definition` 和 `symbol_references` 需要已返回的位置句柄和该行唯一对应的 JS/TS 标识符。符号索引只读取范围内的内存快照，达到 1,200 文件或 12 MiB 时停止扩展，未命中不能证明没有引用。`git_diff` 按暂存区或工作区列出已跟踪代码的增删行统计，不含未跟踪文件和补丁正文。匿名模式不发送路径或源码。
 
-设置两项单价后，可用 --max-usd 设定累计估算费用阈值。缺少单价、用量不明或已达到阈值时不再请求下一轮。已经发出的请求仍可能超过估算阈值。
+同组独立读取通过整组校验后最多并发 3 项，按请求顺序返回。审批、执行及依赖上一步结果的操作单独调用。只读参数可补默认页码或转换明确的数字，不能自动补授权或猜测句柄。
+
+在 chat 使用 `/usage` 查看会话累计用量，`ask --json` 返回单轮 `usage`。输入总量包含缓存读取 `cached` 和写入 `cacheWrite`。失败请求数为 `failedRequests`，其中没有可核对用量的次数为 `unknownRequests`。带用量的失败响应先计费再判断能否重试。
+
+单价单位为美元每百万 Token。用 `GOVERN_UI_INPUT_USD_PER_MILLION` 和 `GOVERN_UI_OUTPUT_USD_PER_MILLION` 设置普通输入和输出单价。发生缓存读写时分别需要 `GOVERN_UI_CACHE_READ_USD_PER_MILLION`、`GOVERN_UI_CACHE_WRITE_USD_PER_MILLION`。缺对应单价或用量不完整时 `usdEstimate` 为 `null`。不含额外工具费用。
+
+设置输入和输出单价后，可用 --max-usd 设定累计估算费用阈值。缺少单价、用量不明或已达到阈值时不再请求下一轮。每次请求按序列化输入的 UTF-8 字节数除以三并增加 64 个 Token 预留费用，按剩余金额收紧输出上限。实际分词、协议开销和失败请求计费可能不同，无法保证账单不超限。
+
+## 反查 Token
+
+要查一个变量影响哪些功能，使用 `token`。要比较迁移目标，加 `--to`。在仓库中构建后运行以下示例。
+
+```sh
+node dist/cli.js token /path/to/project --ink
+node dist/cli.js token /path/to/project --ink --to --text-primary --spec review.json --json
+node scripts/govern.mjs token /path/to/project --ink --scope apps/editor --json
+```
+
+在 chat 输入 `/token --ink` 或 `/token --ink --to --text-primary`，查询在本地执行。匿名会话中也可以追问刚定位的变量，模型仅接收反查统计和判断，详细证据在本地查看。
+
+- 先看定义、别名和工具类映射，再看声明与页面路径。共享样式可对应多个组件实例。同一页面里的不同调用也会分开列出。文本只展示部分结果，完整的 `governui.token/1` JSON 用 `paths[].ref` 关联 `references[].id`。
+- 每条路径对照七类 34 项状态。黄表示静态候选，红表示仍需定位。`unowned` 保留无法归属的引用。`gaps` 包含整个扫描范围的动态表达式和未解析依赖等线索。`exclusions` 列出排除范围。指定 `--scope` 时只查该目录，跨目录共享来源需在授权范围内从共同上级重新调查。规范路径相对调查目录。
+- `--to` 核对两种主题、属性、角色、状态、锁定规则及规范依据。差异建议保留，证据不足暂缓，条件满足时可进一步预览。所有结论均为只读。没有匹配也不能证明可以删除。
+- 要验证实际生效情况，按下文 `/verify-page` 的步骤准备页面清单。在 JSON 顶层加入 `"token": "--ink"`，每条实测用例加入 `"tokenPath": "从 paths[].id 取得的 16 位标识"`，保持入口、属性、主题及状态一致。核对清单后输入 `VERIFY`。探针在临时浏览器里两次改变变量并核对计算值。颜色相同但未随之改变时标为可能被覆盖。仅支持可核对的直接 `var(--ink)` 颜色绑定。间接别名、适配器和复杂回退值仍待查。再次输入 `/token --ink` 可查看本次会话内有效的验证回执，源码变化后需重新核验。
+
+## 调查设计系统
+
+在项目内运行 `govern-ui design`。从本仓库直接运行时，可指定目标目录。
+
+```sh
+node dist/cli.js design /path/to/project
+node dist/cli.js design /path/to/project --scope packages/components --filter primary
+node dist/cli.js design /path/to/project --filter 圆角 --json
+node dist/cli.js design /path/to/project --spec review.json
+node scripts/govern.mjs design /path/to/project --filter Button
+```
+
+在 chat 输入 `/design`、`/design disabled` 或 `/design --color-panel`。这些本地查询不调用模型，也不在目标仓库生成文件。匿名对话中的 Agent 可以自行选择 design 工具，工具回传给模型的设计信息限分类、计数和规范状态。文件位置、样式值、变量名和变体名在本地展示。
+
+- 先看范围、目录惯例与规范状态，再按组件、变体、状态、类别、变量名、值或文件筛选。`--filter` 匹配单个子串。标题计数、categories 和 modules 仍是完整调查范围的统计，筛选会收窄明细。终端列表限量展示，完整明细用 `--json`。
+- `components` 按 CVA 声明、变体轴和状态列出样式，包括默认选项和静态组合条件。`styles` 包含 CSS 声明、JSX 内联值和可识别的工具类。工具类是源码候选，未套用构建配置推算像素。交互的视觉优先级、对比度及实际生效值仍需结合实景核实。
+- `tokens` 保留基础、浅色和深色的绑定、别名路径与来源行。深色未显式声明时标明沿用基础值。局部选择器和响应式条件留在 `locals`。同一模式多值、循环、缺失及复杂表达式进入 `issues`。浅色字符串相同且深色不同的组列在 `independent`，不会据此合并。未归一化等价的不同颜色写法。
+- 默认在调查范围根读取可选的 `spec.json`。显式 `--spec` 使用相对该范围的 JSON 路径。普通 V2 规则一律按草案处理。显式提供已有 `governui.batch/1` 时复用批次审核，核对项目、来源版本、规则摘要和适用的框架锁定记录。输入清单自身不计入来源摘要。已核验记录只说明该批次的规则依据，不授权写入。令牌的 `requireDark`、可选 `bindings.light` 和 `bindings.dark` 用于核对静态绑定。每项 revision 独立反映规则与绑定变化。
+- 不执行项目配置。主扫描使用现有代码和样式清单，单文件最大 2 MiB，达到 12,000 个文件、64 MiB 或 80,000 条样式事实后停止扩展。单文件最多 5,000 条事实，别名最多 16 层。动态类名、动态内联样式、未支持的预处理器和扫描截断见 `gaps`。未命中不证明项目没有相应设计规则。
+
+## 页面回调和实景清单
+
+`/knowledge` 支持按跨文件调用名和外部状态操作筛选，例如 `/knowledge updateProjectName`。回调可经过 JSX 的 `onXxx` 参数、解构重命名、具名导入和转导出。不同回调绑定分开追踪，每条跨文件链最多 8 层、16 个函数、48 个调用位置。Store 选择器、解构方法、Dispatch 操作均为候选，调用不代表业务写入成功。
+
+路由解析支持常量、对象取值、字符串拼接、模板字符串和模块顶层调用的简单路由工厂。工厂须直接返回含 path 和 Component 或 element 的对象。支持从工作区 packages、apps、configs 的直接子包读取包名和 tsconfig 入口。多份同目录引用配置都命中时，只有一致的别名才会采用。冲突标为 `config-conflict`。不会执行配置、项目函数或加载外部依赖。运行时路由、动态属性和未解析的依赖仍需要复核。
+
+**本地验证**　在匿名 chat 中输入 `/knowledge desk`，复制入口行的页面 ID。在调查范围内准备 JSON 文件，`entry` 填相对于调查范围的入口路径。输入 `/verify-page 页面ID checks.json`，核对清单后输入 `VERIFY`。其他输入取消。使用可重置的本地样例，操作可能改变浏览器里的页面状态。此命令不会启动应用或请求模型，需要已安装 Playwright 和 Chromium。示例假设样例页面已在本机运行。
+
+```json
+{
+  "entry": "pages/desk.tsx",
+  "cases": [
+    {
+      "id": "editor-save",
+      "state": "success",
+      "url": "http://127.0.0.1:3000/desk",
+      "roleSelector": "#role",
+      "role": "Editor",
+      "dataSelector": "#data",
+      "data": "Ready",
+      "steps": [
+        { "action": "click", "selector": "#switch" },
+        { "action": "click", "selector": "#load" },
+        { "action": "click", "selector": "#save" }
+      ],
+      "selector": "#result",
+      "assertVisible": "#result",
+      "result": "Saved",
+      "property": "color",
+      "expected": "rgb(0, 128, 0)",
+      "theme": "light",
+      "locale": "en-US",
+      "viewport": { "width": 640, "height": 480 }
+    },
+    {
+      "id": "no-tour",
+      "state": "onboarding",
+      "na": true,
+      "basis": "样例仅提供读取与保存控件，引导流程由独立入口负责。"
+    }
+  ]
+}
+```
+
+- 每次针对一个页面运行完整清单，最多 64 个场景，每个最多 20 步。state 取自 `/knowledge 页面ID` 的七类清单。交互支持 click、rightClick、focus、hover、drag，拖放还需指定目标选择器 to。active 需要 press 为 true。property 支持 color、background-color、border-top-color、fill。
+- 各场景使用独立浏览器上下文，仅允许本地 HTTP 页面和同源 GET、HEAD，阻止 WebSocket 和 Service Worker。没有登录态继承，真实写接口不能靠此命令验证。role、data、result 为页面中对应可见元素的精确文本，expected 为浏览器计算值。role 场景要求实际切换，success 和 failure 场景排除操作前已经存在的相同结果。
+- 仅在结果、条件、计算样式和截图检查通过后标绿。绿色只证明所列情境，失败路径实测符合预期也可标绿。每个额外情境单独计数。白色需要人工确认不适用依据，与静态命中或其他同状态场景冲突时拒绝。未测试项保留黄或红。
+- `/knowledge` 在当前会话显示复现步骤、截图摘要和计算值。新清单替换该页上次结果，源码版本变化后停用，重启后需重新验证。截图原图不写入磁盘。此处不验证 Token 因果关系或后端持久化。
 
 ## 本地批次
 
@@ -167,11 +313,45 @@ govern-ui batch verify /path/to/project /outside/project/batch.json
 
 用 `batch series 目录 顺序清单.json` 连续执行一组按顺序列出的完整清单。每批都核对前一批的 projectedSource、浏览器基线和终端授权，拒绝重复来源、项目不一致和过期计划。任一批次未通过就停止。回退时按逆序提供各自清单。
 
-写前把文件前后内容、授权范围、截图摘要和计算样式记入 `~/.govern-ui/batches/<project>`。记录含私有源码，权限 0600，保留在本机。截图只在内存比较，不保存图片或外发。单批预备记录上限为 1 MiB。验证失败后保留记录供审查。resume 逐文件对账，rollback 仅还原仍与预期相符的文件。出现用户后续编辑、未预期工程输出或版本漂移应重新预览。局部通过以实际核验的状态为限。只有完整覆盖、无未归属或动态缺口且视觉验证通过，矩阵才标记 accepted。
+写前把文件前后内容、授权范围、截图摘要和计算样式记入 `~/.govern-ui/batches/<project>`。记录含私有源码，权限 0600，保留在本机。只读验证不保存原图。获批执行时保存本机控件截图和[实景对照](#实景对照与差异图)，不向模型发送图片。单批预备记录上限为 1 MiB。验证失败后保留记录供审查。resume 逐文件对账，rollback 仅还原仍与预期相符的文件。出现用户后续编辑、未预期工程输出或版本漂移应重新预览。局部通过以实际核验的状态为限。只有完整覆盖、无未归属或动态缺口且视觉验证通过，矩阵才标记 accepted。
 
 `batch assets` 使用清单的 asset 字段调查 Token 或项目相对路径。`batch delete` 当前只对无脚本静态站点中无引用的内部 `src/icons/*.svg` 开放。要求完整覆盖、独立试删、前后实景一致及再次确认。静态试删临时服务器只监听回环地址，可用 GOVERN_UI_STATIC_PORT 固定端口。备份在用户目录下的 `.govern-icon-*`，复验失败时尝试恢复且不会覆盖新文件。需要构建的应用、共享导出、动态路径和其他资产仅提供调查结论。
 
 `govern-ui config clear` 只清除本机连接配置。删除已保存的会话使用 /forget。系统凭据和回退记录要分别管理，保留仍需要恢复的批次。
+
+## 资产清理与恢复
+
+`asset inspect` 在完整项目范围只读调查一个资产，输出 `governui.asset/1` JSON，不需要模型或 API Key。优先提供项目相对路径，只有一个匹配时也可用文件名或 SVG 短名。
+
+```sh
+node dist/cli.js asset inspect "$site" src/icons/obsolete.svg
+node dist/cli.js asset inspect /path/to/project --color-action
+node dist/cli.js asset inspect /path/to/project .save
+node scripts/govern.mjs asset inspect /path/to/project src/components/Button.tsx
+```
+
+查看 `findings.evidence` 中的文件、行号和命中类型。文本命中和 `affected` 的反向依赖都是调查线索。直接证据最多展示 500 项。检查 `risks` 及 `blockers`，尤其注意动态路径、公共导出、同名文件、符号链接和未扫描内容。对 dist、build 和 .next 中已有产物做有界静态检查，不执行打包脚本。产物检查最多遍历 1500 个条目、读取 16 MiB 文本，无法读取或截断会保留缺口。
+
+| 建议 | 如何处理 |
+|---|---|
+| retain | 保留。可能仍有消费者，也可能需要维持公共契约。 |
+| investigate | 核实归属或补齐依赖、构建与实景证据。 |
+| migrate | 有项目规范中的替代候选。先查看 Token 对比和未归属引用，另行预览迁移。 |
+| merge | 内容相同。先明确语义、兼容入口及使用方，命令不会自动合并。 |
+| trial | 可申请隔离试删，尚未获得删除许可。 |
+
+仅 `asset inspect` 返回 `plan` 时可申请删除。自动生成清单沿用静态按钮适配器，要求只有一个待验证的引用变量、入口为 index.html、无脚本、浅深主题均有实测用例，目标限 `src/icons/文件名.svg`。需要构建、测试脚本或登录状态的项目停留在调查阶段。已有完整清单仍可使用上面的 batch 入口。
+
+```sh
+node dist/cli.js asset delete "$site" src/icons/obsolete.svg --plan "$plan_id"
+node dist/cli.js asset status "$site" "$backup_id"
+node dist/cli.js asset restore "$site" "$backup_id"
+```
+
+- `plan_id` 使用本次调查的完整指纹。依次复核计划、隔离试删及实际删除。终端会在实际删除前展示 `backupId`，成功回执的 `id` 对应同一备份号。使用包含 `.govern-icon-` 前缀的目录名作为 `backup_id`，不要传绝对路径。
+- 本机回环服务器只提供检查所需的静态项目文件。试删副本排除指定图标，核对基线、资源请求及页面状态。实际删除前再次检查源码和资源摘要，将原图标和恢复信息保存在用户主目录。复验失败时仅在原路径空缺时自动恢复，出现 `recovery-required` 请先对账。
+- `status` 不写入文件。`missing` 表示缺失，可独立授权恢复。`present` 表示内容相同，不再写入。`conflict` 表示原位置已有其他内容，不会覆盖。手动恢复只核对文件内容，不证明页面已重新验收。旧版六位后缀的备份仍可核对项目和原始内容，新版另校验整份记录。
+- Skill 将命令前缀换成 `node scripts/govern.mjs`。在完整项目范围的匿名 chat 中用 `/asset inspect 名称`、`/asset delete 名称 --plan 指纹`、`/asset status 备份号` 或 `/asset restore 备份号`，不传项目目录。命令参数和详细回执保留在本地。
 
 ## DeepSeek Flash
 

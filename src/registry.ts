@@ -1,3 +1,4 @@
+import { matcher, discovery } from "./discovery.js";
 import { CliError, type ModelRequest } from "./provider.js";
 import type { Call } from "./task.js";
 type Fields = Record<string, "text" | "line" | "page" | readonly string[]>;
@@ -58,13 +59,13 @@ export class Registry {
     return (
       [
         "map",
+        "design",
         "init",
         "read",
         "read_file",
         "list_directory",
-        "files",
-        "search",
-        "references",
+        ...discovery,
+        "git_diff",
         "git_status",
       ].includes(name) ||
       (scope === "." && ["changes", "recon", "sweep"].includes(name))
@@ -83,13 +84,23 @@ export class Registry {
     } catch {
       throw new CliError("denied");
     }
-    if (
-      !args ||
-      Array.isArray(args) ||
-      typeof args !== "object" ||
-      Object.keys(args).length !== Object.keys(entry.fields).length
-    )
-      throw new CliError("denied");
+    if (!args || Array.isArray(args) || typeof args !== "object") throw new CliError("denied");
+    // Normalize only lossless numeric values on read-only requests. Never
+    // infer a path, handle, choice, write parameter or approval.
+    if (entry.effect === "read") {
+      if (
+        entry.fields.page === "page" &&
+        !Object.hasOwn(args, "page") &&
+        !Object.hasOwn(entry.fields, "handle")
+      )
+        args.page = 0;
+      for (const [key, type] of Object.entries(entry.fields)) {
+        const v = args[key];
+        if ((type === "line" || type === "page") && typeof v === "string" && /^(0|[1-9]\d{0,5})$/.test(v))
+          args[key] = Number(v);
+      }
+    }
+    if (Object.keys(args).length !== Object.keys(entry.fields).length) throw new CliError("denied");
     for (const [key, type] of Object.entries(entry.fields)) {
       const v = args[key];
       if (
@@ -105,12 +116,22 @@ export class Registry {
       )
         throw new CliError("denied");
     }
+    if (call.name === "regex" || call.name === "glob") matcher(call.name, String(args.query));
     return args;
   }
+}
+export function registerDiscovery(r: Registry) {
+  r.add("glob", "Scope-relative file glob (* ** ? {ts,tsx}). Page from 0.", query);
+  r.add("regex", "RE2 pattern per line. Page from 0.", query);
+  const symbol = { handle: "text", query: "text", page: "page" } as const;
+  r.add("definition", "JS/TS definition of query identifier on returned handle line.", symbol);
+  r.add("symbol_references", "JS/TS references of query identifier on returned handle line.", symbol);
 }
 export const domains = {
   map: "Inspect page and component JSX, controls, event bindings and shared consumers. Returns page and component handles for read.",
   changes: "Only for explicit Git diff or change review requests. Never for product discovery.",
+  design:
+    "Inspect design systems, component variants, state styles, design scales and light/dark differences. Local static evidence only.",
   init: "Discover project conventions and theme candidates.",
   recon: "Investigate the user supplied annotated UI scope.",
   sweep: "Scan against the user supplied confirmed policy.",
@@ -133,7 +154,7 @@ export function registry(pinned: boolean, action?: string) {
     );
   r.add(
     "assets",
-    "Check user-named icon (stem or filename) or Token for consumers, public exports and isolated trial eligibility.",
+    "Check a user-named icon, image, component file, style, CSS class or Token for consumers, public exports and isolated trial eligibility.",
     { name: "text" },
   );
   r.add(
@@ -172,6 +193,15 @@ export function registry(pinned: boolean, action?: string) {
     page: "page",
   });
   r.add("select", "Select a JSX element by a returned handle.", { handle: "text" });
+  registerDiscovery(r);
+  r.add(
+    "task_list",
+    "Show current plan, evidence, gaps and remaining steps. Cannot approve or mark work complete.",
+  );
+  r.add("git_diff", "Tracked code change counts by file. Use for requested Git review only.", {
+    area: ["staged", "unstaged"],
+    page: "page",
+  });
   r.add("git_status", "Read working tree status.");
   return r;
 }

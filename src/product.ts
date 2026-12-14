@@ -1,11 +1,51 @@
 import ts from "typescript";
 import path from "node:path";
+import { fingerprint } from "./task.js";
 import type { Workspace } from "./workspace.js";
 import type { Observation } from "./survey.js";
 
+const labels = {
+  dialog: "弹窗与浮层",
+  context: "右键事件",
+  permission: "权限与登录条件",
+  dropdown: "下拉菜单",
+  tooltip: "提示框",
+  toast: "消息提示",
+  loading: "加载中",
+  empty: "空状态",
+  error: "异常",
+  disabled: "禁用",
+  lazy: "动态导入",
+};
+function coverageText(rows: NonNullable<Observation["checklist"]>, detail: boolean) {
+  const count = (status: string) => rows.filter((r) => r.status === status).length;
+  const lines = [
+    `状态清单 ${rows.length} 项 · 绿 ${count("green")} · 黄 ${count("yellow")} · 红 ${count("red")} · 白 ${count("white")}`,
+  ];
+  if (detail) {
+    lines.push("绿为当前场景实测，黄为静态候选，红为证据不足，白为已确认不适用。");
+    for (const group of new Set(rows.map((r) => r.group)))
+      lines.push(
+        "  " +
+          group +
+          "  " +
+          rows
+            .filter((r) => r.group === group)
+            .map(
+              (r) => r.state + { green: " 绿", white: " 白", yellow: " 黄×" + r.count, red: " 红" }[r.status],
+            )
+            .join("、"),
+      );
+  }
+  const verdict = { green: "实测通过", yellow: "静态候选", red: "证据不足", white: "不适用" };
+  for (const row of rows)
+    if (row.detail) lines.push("  " + row.state + " · " + verdict[row.status] + " · " + row.detail);
+  return lines.join("\n");
+}
 type Entry = {
   file: string;
   pageCandidate?: boolean;
+  features?: { tag: string; label: string; actions: string[]; states: string[]; line: number }[];
   revision?: string;
   implementation?: { file: string; via: string[] };
   registration?: { file: string; line: number; path: string };
@@ -123,6 +163,23 @@ function inspect(file: string, text: string, handle: string): Source {
   return { file, handle, controls, backgrounds, dynamic, conditional, states };
 }
 
+export function gapLines(row: Observation, scope: string) {
+  const batch = row.gapBatch;
+  if (!batch || !row.counts.gaps) return [];
+  row.shown?.push(...batch.items.map((g) => g.key));
+  const lines = (batch.recap ?? batch.items).map(
+    (g) =>
+      "• " +
+      path.join(scope, g.file ?? ".") +
+      (g.line ? ":" + g.line : "") +
+      "  " +
+      (g.reason === "dynamic-class" ? "样式类由运行时数据决定，实际外观待验证（dynamic-class）" : g.reason),
+  );
+  const left = batch.remaining - batch.items.length;
+  lines.push(left ? "还有 " + left + " 处未列出，可用 /gaps 继续。" : "当前缺口已全部列出，仍需核实。");
+  return lines;
+}
+
 // Keep names and labels local. Give the model opaque handles to continue reading.
 export async function describePages(ws: Workspace, row: Observation) {
   const entries = row.evidence as Entry[];
@@ -207,6 +264,19 @@ export async function describePages(ws: Workspace, row: Observation) {
           .filter(Boolean)
           .join("。"),
     );
+    for (const f of entry.features ?? []) {
+      lines.push(
+        "  操作线索 " +
+          (f.label || f.tag) +
+          " · " +
+          f.actions.join("、") +
+          (f.states.length ? " · 条件 " + f.states.join("、") : "") +
+          " · " +
+          page.file +
+          ":" +
+          f.line,
+      );
+    }
   }
   const remaining = (row.pageIndex ?? []).filter((file) => !expanded.has(file));
   if (remaining.length) {
@@ -288,28 +358,12 @@ export async function describePages(ws: Workspace, row: Observation) {
     )
   )
     lines.push("需要确认按钮触发什么操作，以及加载、禁用、成功和失败时的反馈。");
-  for (const gap of entries.filter((e) => e.reason).slice(0, 5)) {
-    lines.push(
-      "• " +
-        path.join(ws.scope, gap.file ?? ".") +
-        (gap.line ? ":" + gap.line : "") +
-        "  " +
-        (gap.reason === "dynamic-class"
-          ? "样式类由运行时数据决定，实际外观待验证（dynamic-class）"
-          : gap.reason),
-    );
-  }
+  if (!row.interactions || row.includeOverview) lines.push(...gapLines(row, ws.scope));
   if (remaining.length || incomplete || row.omitted) {
     row.status = "partial";
     lines.push("只展开了部分源码，剩余页面或依赖仍需检查。");
   }
-  if (row.counts.gaps)
-    lines.push(
-      "仍有 " +
-        row.counts.gaps +
-        " 处静态分析缺口，不能判定全覆盖。" +
-        (row.counts.gaps > 5 ? "仅列出前 5 处。" : ""),
-    );
+  if (row.counts.gaps) lines.push("仍有 " + row.counts.gaps + " 处静态分析缺口，不能判定全覆盖。");
   row.message = [
     "找到 " + row.counts.pages + " 个候选页面，" + row.counts.shared + " 个共享依赖。",
     ...(pages.length
@@ -319,21 +373,24 @@ export async function describePages(ws: Workspace, row: Observation) {
     "以上为源码线索，尚未在浏览器验证交互和状态。",
   ].join("\n");
   if (row.interactions) {
-    const labels = { dialog: "弹窗与浮层", context: "右键事件", permission: "权限与登录条件" };
     row.status = "partial";
+    row.shown?.push(...row.interactions.flatMap((r) => r.samples.map((hit) => hit.key)));
     row.message = [
       ...(row.includeOverview ? [row.message, ""] : []),
       "交互状态专项调查（静态线索，尚未在浏览器验证）",
-      ...row.interactions.flatMap(({ kind, count, samples }) => [
+      ...row.interactions.flatMap(({ kind, count, samples, remaining }) => [
         "\n" +
           labels[kind] +
           " · " +
           count +
           " 处" +
-          (count > samples.length ? "，列出前 " + samples.length + " 处" : ""),
+          (count > samples.length
+            ? "，本轮新增 " + samples.length + " 处，待列出 " + (remaining - samples.length) + " 处"
+            : ""),
         ...samples.map((hit) => "• " + path.join(ws.scope, hit.file) + ":" + hit.line + "  " + hit.tag),
         ...(!count ? ["未匹配到静态线索，仍需核查动态入口。"] : []),
       ]),
+      ...(row.checklist ? [coverageText(row.checklist, true)] : []),
       "需检查弹窗触发和关闭、右键是否仅阻止默认操作，以及角色与只读条件。计数不代表可达功能数。",
       "仍有 " + row.counts.gaps + " 处静态分析缺口，不能判定全覆盖。",
     ].join("\n");
@@ -358,10 +415,25 @@ export async function describePages(ws: Workspace, row: Observation) {
           ? "。剩余入口本轮无法读取，请检查文件类型、访问权限和范围。"
           : "。对话中输入 /next 继续。");
   }
+  // Expose bounded leads for the model to investigate, never raw locations.
+  const leads = [];
+  const candidates =
+    row.interactions?.map((r) => ({ kind: r.kind, ...r.samples[0] })) ??
+    (row.gapBatch?.items ?? []).map((e) => ({ ...e, kind: e.reason }));
+  for (const hit of candidates.filter((hit) => hit.file && hit.line).slice(0, 8)) {
+    if (!hit.file || !hit.line) continue;
+    try {
+      const { handle } = await ws.source(path.join(ws.scope, hit.file), hit.line);
+      leads.push({ kind: hit.kind, handle });
+    } catch {
+      ws.signal.throwIfAborted();
+    }
+  }
   row.evidence.push(...cache.values());
   return {
     pages,
     uninspectedPages: remaining.length,
+    leads,
     interactionCounts: row.interactions?.map(({ kind, count }) => ({ kind, count })),
     controls: controls.slice(0, 16),
     inspectedSources: [...cache.values()].map((src) => src.handle),
@@ -370,34 +442,205 @@ export async function describePages(ws: Workspace, row: Observation) {
   };
 }
 
-export function knowledgeReport(row: Observation, scope: string, filter: string) {
-  const lines = ["本地页面地图 · 组件调用与交互线索尚未实景验证"];
-  const matches = (row.knowledge ?? []).filter((p) =>
-    [p.entry, p.file, ...p.routes.map((r) => r.path), ...p.components.map((c) => c.tag)].some((value) =>
-      value.toLowerCase().includes(filter.toLowerCase()),
-    ),
-  );
-  if (!matches.length) lines.push("没有匹配的页面入口。");
-  const labels = { dialog: "弹窗", context: "右键", permission: "权限候选" };
+export type PageNote = { id: string; revision: string; note: string; parts?: string[] };
+export const pageId = (entry: string) => fingerprint(entry).slice(0, 16);
+
+export function knowledgeReport(
+  row: Observation,
+  scope: string,
+  filter: string,
+  notes: PageNote[] = [],
+  viewed?: Map<string, string>,
+) {
+  const lines = ["本地页面地图 · 组件调用为静态线索，实测范围见状态清单"];
   const link = (file: string) => path.join(scope, file);
-  for (const page of matches) {
-    lines.push("", (page.expanded ? "已展开 " : "待展开 ") + link(page.entry));
+  const matches = (value: string) => value.toLowerCase().includes(filter.toLowerCase());
+  const names = { ...labels, dialog: "弹窗", context: "右键", permission: "权限候选" };
+  const byID = new Map(notes.map((note) => [note.id, note]));
+  function showNote(item: { id: string; revision: string; parts: string[] }, kind: string) {
+    viewed?.set(item.id, item.revision);
+    const memo = byID.get(item.id);
+    if (!memo) return;
+    const changes = ["控件", "条件", "处理函数", "样式", "调用链"].filter(
+      (_, i) => memo.parts?.[i] !== item.parts[i],
+    );
+    lines.push(
+      memo.revision === item.revision
+        ? "    " + kind + "说明 " + memo.note
+        : "    已停用，需复核 " + changes.join("、") + " · " + memo.note,
+    );
+  }
+  const active = new Set<string>();
+  let found = false;
+  for (const page of row.knowledge ?? []) {
+    const id = pageId(page.entry);
+    active.add(id);
+    for (const f of page.features) {
+      active.add(f.id);
+      for (const v of f.variants) active.add(v.id);
+    }
+    const note = byID.get(id);
+    const relevant = (f: (typeof page.features)[number]) =>
+      [
+        f.id,
+        f.owner ?? "",
+        ...f.variants.flatMap((v) => [v.id, v.condition, byID.get(v.id)?.note ?? ""]),
+        byID.get(f.id)?.note ?? "",
+        f.label,
+        f.file,
+        f.module,
+        f.tag,
+        ...f.actions,
+        ...f.states,
+        ...f.dialogs.flatMap((d) => [d.tag, ...d.confirm.calls.map((c) => c.name)]),
+        ...f.styles.flatMap((s) => [s.value, ...s.when]),
+        ...f.handlers.flatMap((h) => h.calls.flatMap((c) => [c.name, c.update?.name ?? "", c.file ?? ""])),
+        ...f.chain.map((c) => c.tag),
+      ].some(matches);
+    const features = page.features.filter(relevant);
+    const tokens = page.tokens.filter((t) => matches(t.name));
+    const signals = page.signals.filter((s) => [s.kind, names[s.kind], s.tag, s.file].some(matches));
+    if (
+      ![
+        id,
+        page.entry,
+        page.file,
+        page.module,
+        note?.note ?? "",
+        ...page.routes.map((r) => r.path),
+        ...page.components.map((c) => c.tag),
+      ].some(matches) &&
+      !features.length &&
+      !tokens.length &&
+      !signals.length
+    )
+      continue;
+    found = true;
+    viewed?.set(id, page.revision);
+    lines.push(
+      "",
+      (page.expanded ? "已展开 " : "待展开 ") + link(page.entry) + " · " + id,
+      "  模块候选 " + link(page.module),
+    );
+    if (note)
+      lines.push(
+        note.revision === page.revision
+          ? "  人工说明 " + note.note
+          : "  证据已变化，旧说明待复核（已停用） " + note.note,
+      );
     if (page.entry !== page.file) lines.push("  实现 " + link(page.file));
     for (const r of page.routes) lines.push("  路由 " + r.path + " · " + link(r.file) + ":" + r.line);
     const limit = filter ? 30 : 4;
     for (const c of page.components.slice(0, limit))
-      lines.push("  " + c.tag + "（实现第 " + c.line + " 行） → " + link(c.target));
+      lines.push("  " + c.tag + "（" + link(c.file) + ":" + c.line + "） → " + link(c.target));
     if (page.components.length > limit)
-      lines.push("  另有 " + (page.components.length - limit) + " 个直接依赖未列出。");
-    for (const kind of ["dialog", "context", "permission"] as const) {
-      const hits = page.signals.filter((s) => s.kind === kind);
-      if (hits.length) {
-        lines.push("  " + labels[kind] + " " + hits.length + " 处");
-        for (const hit of hits.slice(0, filter ? 10 : 1))
-          lines.push("    " + hit.tag + " · " + link(hit.file) + ":" + hit.line);
+      lines.push("  另有 " + (page.components.length - limit) + " 个组件未列出。");
+    const wholePage = [page.entry, page.file, page.module, id, ...page.routes.map((r) => r.path)].some(
+      matches,
+    );
+    const selected = !wholePage && features.length ? features : page.features;
+    for (const f of selected.slice(0, limit)) {
+      const trail = f.chain.map((c) => c.tag).join(" → ");
+      lines.push(
+        "  功能候选 " +
+          (trail ? trail + " → " : "") +
+          (f.label || f.tag) +
+          " · " +
+          f.actions.join("、") +
+          (f.states.length ? " · 条件 " + f.states.join("、") : "") +
+          " · " +
+          link(f.file) +
+          ":" +
+          f.line +
+          " · " +
+          f.id,
+      );
+      showNote(f, "功能");
+      if (filter) {
+        for (const v of f.variants) {
+          lines.push("    状态 " + v.condition + " · " + v.id);
+          showNote(v, "状态");
+        }
+        for (const h of f.handlers) {
+          lines.push("    " + h.event + " 处理函数 · " + link(f.file) + ":" + h.line);
+          for (const call of h.calls) {
+            lines.push(
+              "      " +
+                "  ".repeat(call.depth) +
+                "调用 " +
+                call.name +
+                "(" +
+                (call.value ?? "…") +
+                ") · " +
+                link(call.file ?? f.file) +
+                ":" +
+                call.line,
+            );
+            if (call.update)
+              lines.push(
+                (call.update.external ? "        外部状态调用候选 " : "        更新状态 ") +
+                  call.update.name +
+                  " · " +
+                  link(call.file ?? f.file) +
+                  ":" +
+                  call.update.line,
+              );
+          }
+        }
+        for (const dialog of f.dialogs) {
+          lines.push(
+            "    关联弹窗 " +
+              dialog.tag +
+              " · " +
+              link(f.file) +
+              ":" +
+              dialog.line +
+              "，确认回调第 " +
+              dialog.confirm.line +
+              " 行",
+          );
+          for (const call of dialog.confirm.calls)
+            lines.push(
+              "      确认回调内调用 " + call.name + " · " + link(call.file ?? f.file) + ":" + call.line,
+            );
+        }
+        for (const style of f.styles)
+          lines.push(
+            "    样式 " +
+              (style.when.length ? style.when.join(" 且 ") + " → " : "") +
+              style.value +
+              " · " +
+              link(f.file) +
+              ":" +
+              style.line,
+          );
       }
     }
+    if (selected.length > limit) lines.push("  另有 " + (selected.length - limit) + " 个操作未列出。");
+    for (const t of (tokens.length ? tokens : page.tokens).slice(0, limit))
+      lines.push("  文件内 Token " + t.name + " · " + link(t.file) + ":" + t.line);
+    for (const kind of Object.keys(names) as (keyof typeof names)[]) {
+      const hits = (!wholePage && signals.length ? signals : page.signals).filter((s) => s.kind === kind);
+      if (!hits.length) continue;
+      lines.push("  " + names[kind] + " " + hits.length + " 处");
+      for (const hit of hits.slice(0, filter ? 10 : 1))
+        lines.push("    " + hit.tag + " · " + link(hit.file) + ":" + hit.line);
+    }
+    lines.push(coverageText(page.checklist, !!filter));
+    if (page.truncated) lines.push("  已达组件追踪上限，仍有分支待查。");
+    if (page.gaps.length) {
+      lines.push("  调用链内静态缺口 " + page.gaps.length + " 处");
+      for (const g of page.gaps.slice(0, filter ? 5 : 1))
+        lines.push("    " + g.reason + " · " + link(g.file) + (g.line ? ":" + g.line : ""));
+    }
   }
-  lines.push("仅统计页面实现及直接组件的静态线索，未命中不代表不存在。");
+  for (const note of notes)
+    if (!active.has(note.id) && (matches(note.id) || matches(note.note))) {
+      lines.push("入口已失效，旧说明待复核（已停用） " + note.id + " " + note.note);
+    }
+  if (!found) lines.push("没有匹配的页面入口。");
+  lines.push(
+    "按组件追踪 JSX 调用，最多 12 层、512 个节点。无法定位组件时按文件列出候选。函数调用不证明操作成功。",
+  );
   return lines.join("\n");
 }

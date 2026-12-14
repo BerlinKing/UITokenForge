@@ -21,29 +21,35 @@ export const checklist = {
 const required = Object.values(checklist).flat();
 const filled = (s) => typeof s === "string" && s.trim().length > 0;
 const skip = new Set(["node_modules", ".git", "dist", "build", "coverage", ".next", ".turbo", ".cache"]);
-export async function inventory(dir) {
+export async function inventory(dir, originals = new Map()) {
   const root = await realpath(dir),
     sources = new Map(),
     assets = [],
+    outputs = [],
+    unmapped = [],
     gaps = [];
   async function walk(folder) {
     for (const e of (await readdir(path.join(root, folder), { withFileTypes: true })).sort((a, b) =>
       a.name.localeCompare(b.name),
     )) {
       const file = path.join(folder, e.name);
-      if (skip.has(e.name)) continue;
+      if (skip.has(e.name)) {
+        if (["dist", "build", ".next"].includes(e.name)) outputs.push(file);
+        continue;
+      }
       if (e.isSymbolicLink()) gaps.push({ file, reason: "symlink" });
       else if (e.isDirectory()) await walk(file);
       else if (/\.(svg|webp|png|jpe?g|gif)$/i.test(file)) assets.push(file);
       else if (/\.(?:[mc]?[jt]sx?|css|less|scss|sass|html?|vue|svelte|json|mdx?|ya?ml)$/i.test(file)) {
         try {
-          sources.set(file, await readSource(root, file));
+          const current = await readSource(root, file);
+          sources.set(file, originals.get(file) ?? current);
         } catch {
           gaps.push({ file, reason: "unreadable" });
         }
       } else if (/\.(?:php|rb|py|rs|go|erb|twig|ejs|hbs|astro|pug|liquid|njk|xml|toml|txt)$/i.test(file)) {
         gaps.push({ file, reason: "unsupported-source" });
-      }
+      } else unmapped.push(file);
     }
   }
   await walk("");
@@ -114,6 +120,8 @@ export async function inventory(dir) {
     source: digest([...sources].map(([k, v]) => [k, digest(v)])),
     sources,
     assets,
+    outputs,
+    unmapped,
     icons,
     graph,
     gaps,
@@ -154,7 +162,15 @@ export function coverage(inv, manifest, observations = new Map()) {
     keys.add(JSON.stringify(key));
     const seen = new Set();
     for (const r of f.states) {
-      const condition = JSON.stringify([r.state, r.theme, r.viewport, r.locale, r.data, r.role]);
+      const condition = JSON.stringify([
+        r.state,
+        r.theme,
+        r.viewport,
+        r.locale,
+        r.data,
+        r.role,
+        r.motion ?? "no-preference",
+      ]);
       if (
         ["status", "evidence", "key"].some((k) => Object.hasOwn(r, k)) ||
         !filled(r.id) ||
@@ -340,6 +356,7 @@ export function review(inv, m) {
       rule.role !== target.role ||
       (rule.group && rule.group !== target.group) ||
       rule.locked ||
+      target.locked ||
       from === to
     )
       manual.push([from, "missing adapter, semantic mismatch or locked"]);

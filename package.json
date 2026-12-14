@@ -11,7 +11,7 @@
     "test": "node scripts/tests/test-suite.mjs",
     "test:core": "node scripts/tests/run-tests.mjs",
     "pretest:browser": "npm run build",
-    "test:browser": "node scripts/tests/framework-browser.mjs && node scripts/tests/batch-browser.mjs && node scripts/tests/paths-browser.mjs && node scripts/tests/autonomy-browser.mjs",
+    "test:browser": "node scripts/tests/framework-browser.mjs && node scripts/tests/batch-browser.mjs && node scripts/tests/paths-browser.mjs && node scripts/tests/autonomy-browser.mjs && node scripts/tests/page-browser.mjs && node scripts/tests/token-browser.mjs && node scripts/tests/migration-browser.mjs && node scripts/tests/visual-browser.mjs",
     "check": "node scripts/tests/test-suite.mjs --syntax",
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",
@@ -26,7 +26,9 @@
     "playwright": "1.64.0"
   },
   "dependencies": {
+    "pngjs": "7.0.0",
     "postcss": "8.5.34",
+    "re2js": "2.11.0",
     "typescript": "5.9.3"
   },
   "bin": {
