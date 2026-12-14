@@ -39,9 +39,12 @@ export async function investigate(repository, tool, options = {}) {
     }));
     // Reserve space for page handles even when a large project has many gaps.
     const pages = entries.filter(e => e.pageCandidate);
-    return result("目录为候选，尚未实景验证", { ...r.summary, gaps: r.gaps.length },
+    const report = result("目录为候选，尚未实景验证", { ...r.summary, gaps: r.gaps.length },
       [...pages.slice(0, 8), ...r.gaps, ...pages.slice(8), ...entries.filter(e => !e.pageCandidate)],
       r.gaps.length ? "partial" : "static");
+    // Preserve the full local index separately from the bounded evidence sample.
+    report.pageIndex = pages.map(e => e.file);
+    return report;
   }
   if (tool === "recon") {
     if (!options.recon) return blocked("请用 --recon 指定已标注的元素范围 JSON");
@@ -57,7 +60,8 @@ export async function investigate(repository, tool, options = {}) {
     const { profile, spec } = await discoverProject(dir, { inventoryOnly: true });
     return result("推断的目录、主题和颜色候选，未确认规范", {
       modules: profile.moduleCount, themes: profile.themes.mechanisms.length, tokens: profile.detectedCanonicalColorTokens,
-    }, [...spec.modules, ...profile.tokenDefinitionFiles.map(file => ({ file }))]);
+    }, [{ mechanisms: profile.themes.mechanisms, tokens: Object.keys(spec.canonicalTokens).slice(0, 8),
+      definitions: profile.tokenDefinitionFiles.slice(0, 4) }, ...spec.modules, ...profile.tokenDefinitionFiles.map(file => ({ file }))]);
   }
   if (tool === "sweep") {
     if (!options.spec || !options.confirmed) return blocked("需要 --spec 和 --confirmed-spec，且仅限已经核验的规则");

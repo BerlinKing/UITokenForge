@@ -119,7 +119,7 @@ async function investigate(
   const task = new Task(question, ws.scope, limit);
   task.plan(initial ? ["inspect", "deliver"] : ["locate", "inspect", "deliver"]);
   const receipts = new Map<string, Record<string, string>>();
-  const mapReceipts = new Set<string>();
+  const detailedReceipts = new Set<string>();
   const action =
     ws.scope === "." && options.approve && !/只读|禁止修改|不要改|read.only/i.test(question)
       ? options.execute
@@ -128,6 +128,7 @@ async function investigate(
   let proposal;
 
   const instruction = await loadInstructions(initial ? "trace-color" : "runtime");
+  const previous = recall(options.history ?? [], question);
   const messages: Message[] = [
     {
       role: "system",
@@ -137,9 +138,12 @@ async function investigate(
             "\nThe operator requested " +
             action +
             ". The execute tool appears only after an eligible preview or asset investigation."
-          : instruction,
+          : instruction + (options.selection && !initial
+              ? '\nA previously traced Token is selected. For its consumers pass {"token":"current"}.'
+              : ""),
     },
-    ...recall(options.history ?? [], question),
+    ...previous.map((m) => m.role === "assistant"
+      ? { ...m, content: JSON.stringify({ previousToolsAndStatus: m.content }) } : m),
     { role: "user", content: question },
   ];
   let target = initial ? parseTarget(initial) : undefined;
@@ -167,14 +171,16 @@ async function investigate(
           : partial
             ? "partial"
             : (answer?.status ?? (observations.length ? "static" : "unsupported"));
-    const narrative = trace && focus ? "" : explain(text, receipts, mapReceipts);
-    const product = mapReceipts.size > 0;
+    // Only claims can add to a detailed local report. Ignore prose and
+    // unrelated formats, but still reject forged claim IDs in explain().
+    const narrative = !focus && text.includes('"claims"') ? explain(text, receipts, detailedReceipts) : "";
     const readFiles = new Set<string>();
     let readLines = 0;
     const message = observations
       .map((o) => {
         if (o.tool === "map") return o.message;
-        if (o.tool === "init" && o.status !== "blocked")
+        if (o.tool === "init" && o.status !== "blocked") {
+          const info = o.evidence[0] as { mechanisms: string[]; definitions: string[]; tokens: string[] };
           return (
             "按目录识别出 " +
             o.counts.modules +
@@ -185,19 +191,41 @@ async function investigate(
               .join("、") +
             "），共发现 " +
             o.counts.tokens +
-            " 个颜色 Token，尚未确认设计规范。"
+            " 个颜色 Token，尚未确认设计规范。" +
+            (info.mechanisms.length ? "\n主题切换线索 " + info.mechanisms.join("、") : "\n未识别到主题切换机制。") +
+            (info.definitions.length ? "\n定义文件 " + info.definitions.join("、") : "") +
+            (info.tokens.length ? "\n候选示例 " + info.tokens.join("、") : "")
           );
+        }
         if (
           o.tool === "changes" &&
           o.evidence.some((e) => (e as { reason?: string }).reason === "expected-git-root")
         )
           return "当前目录不是 Git 仓库根目录，无法判断代码变更。";
-        if (product && o.tool === "read") {
+        if (o.tool === "consumers") {
+          const rows = o.evidence.map((item) => {
+            const e = item as { file?: string; line?: number; reason?: string; selector?: string;
+              property?: string; call?: { file: string; line: number; tag: string } };
+            const at = (e.file ?? "项目范围") + (e.line ? ":" + e.line : "");
+            if (e.reason) return "• 待核查 " + at + "（" + e.reason + "）";
+            const caller = e.call ? e.call.file + ":" + e.call.line + " → " + e.call.tag + " → " : "";
+            return "• " + caller + at + "  " + [e.selector, e.property].filter(Boolean).join(" ");
+          });
+          return [
+            o.message,
+            "找到 " + o.counts.definitions + " 处定义、" + o.counts.usages + " 条静态引用路径，" +
+              o.counts.gaps + " 处缺口。尚未验证运行时状态。",
+            ...rows,
+            o.omitted ? "另有 " + o.omitted + " 项未展示。" : "",
+          ].filter(Boolean).join("\n");
+        }
+        if (trace && ["locate", "select"].includes(o.tool)) return "";
+        if (o.tool === "read") {
           for (const hit of o.evidence) readFiles.add((hit as { file: string }).file);
           readLines += o.evidence.length;
           return "";
         }
-        if (product && ["locate", "files", "select", "search", "references"].includes(o.tool)) {
+        if (["locate", "files", "select", "search", "references"].includes(o.tool)) {
           const locations = o.evidence.map((e) => {
             const hit = e as { file: string; line: number };
             return hit.file + ":" + hit.line;
@@ -220,7 +248,7 @@ async function investigate(
       .filter(Boolean)
       .join("\n");
     const readSummary = readFiles.size
-      ? "补充查阅了 " + readFiles.size + " 个文件，共 " + readLines + " 行。"
+      ? (observations.some((o) => o.tool === "map") ? "补充查阅了 " : "查阅了 ") + readFiles.size + " 个文件，共 " + readLines + " 行。"
       : "";
     return {
       schema,
@@ -265,8 +293,19 @@ async function investigate(
       }
       signal.throwIfAborted();
       if (!reply.calls.length) {
-        if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED")
+        if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED") {
+          // A follow-up can elicit a paraphrase of the previous status. Ask
+          // once for fresh evidence without replaying untrusted model prose.
+          if (previous.length && !action && !initial && round === 0 && limit > 1) {
+            messages[0] = {
+              role: "system",
+              content: instruction +
+                "\nYour prior reply had no tool result for this turn. Call a read-only tool for the latest question or return UNSUPPORTED.",
+            };
+            continue;
+          }
           throw new CliError("tools");
+        }
         return finish(reply.text);
       }
       if (round + reply.calls.length > limit) return finish("", "剩余任务预算不足，未执行这组调用。");
@@ -384,12 +423,13 @@ async function investigate(
         const lib = await import(new URL("../scripts/lib/coverage.mjs", import.meta.url).href);
         const inv = await lib.inventory(ws.root);
         const reverse = lib.trace(inv, token);
-        const rows = [...inv.gaps, ...reverse.usages];
+        const shown = reverse.usages.slice(0, 40);
+        const rows = [...shown, ...inv.gaps, ...reverse.usages.slice(shown.length)];
         const count = reverse.usages.length;
         result = {
           tool: name,
           status: inv.gaps.length || !count ? "partial" : "static",
-          message: token + (count ? " 仍有引用，保留。" : " 未找到静态引用，仍需核查公共契约与实景。"),
+          message: token + (count ? " 仍有引用，建议保留，不能直接删除。" : " 未找到静态引用，仍需核查公共契约与实景。"),
           counts: { usages: count, definitions: reverse.definitions.length, gaps: inv.gaps.length },
           evidence: rows.slice(0, 50),
           omitted: Math.max(0, rows.length - 50),
@@ -561,9 +601,15 @@ async function investigate(
     );
     receipts.set(evidence, claims);
     summary.claims = Object.keys(claims);
+    if (name === "trace_color" && trace && summary.evidence) {
+      const rows = summarizeTrace(trace).evidence;
+      summary.finalReply = { focus: "source", evidence: rows.map((row) => row.id) };
+    } else if (["map", "init", "consumers", "read"].includes(name)) {
+      summary.finalReply = "DONE";
+    }
     if (result) {
-      if (name === "map" && result.status !== "blocked") {
-        mapReceipts.add(evidence);
+      if (["map", "consumers"].includes(name) && result.status !== "blocked") {
+        detailedReceipts.add(evidence);
         observations.push({ ...result, message: "[" + evidence + "] " + result.message });
       } else observations.push(result);
       if (name === "preview" || name === "assets") {
@@ -744,9 +790,13 @@ ${help}`);
       options.notice(stripVTControlCharacters(JSON.stringify(Object.fromEntries(decisions))));
       continue;
     }
+    const request = question.match(/^\/execute (apply|verify|delete) (.+)$/);
+    if (question.startsWith("/") && !request) {
+      options.notice("无法识别该命令或缺少参数，未发送给模型。输入 /help 查看帮助。");
+      continue;
+    }
     let result: Result;
     try {
-      const request = question.match(/^\/execute (apply|verify|delete) (.+)$/);
       result = await askAgent({
         ...options,
         execute: request?.[1],
@@ -759,7 +809,11 @@ ${help}`);
         endpoint: auth.url,
       });
     } catch (error) {
-      if (error instanceof CliError && ["denied", "stale", "location"].includes(error.code)) {
+      if (
+        error instanceof CliError &&
+        ["denied", "stale", "location", "question", "budget", "timeout", "network",
+          "limit", "response", "service", "invalid", "auth"].includes(error.code)
+      ) {
         options.notice(error.message + " 本轮已停止，可以继续提问。");
         continue;
       }

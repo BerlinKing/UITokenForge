@@ -204,11 +204,15 @@ export async function productMap(repository, options = {}) {
   }
   const modules = detectModules(inventory).modules.map(m => m.paths[0].replace(/\/\*\*$/, ""))
     .filter(dir => [...nodes.keys()].some(f => inScope(f, dir)));
+  const routeTargets = new Set();
+  for (const node of nodes.values()) {
+    for (const route of node.routes) if (route.target) routeTargets.add(route.target);
+  }
   const entries = [...nodes.values()].map(node => {
     const { file, routes, calls, imports, definitions, variableLinks } = node;
     for (const gap of node.gaps) gaps.push({ file, ...gap });
     const consumers = [...(reverse.get(file) ?? [])].sort();
-    const pageCandidate = /(?:^|\/)(?:pages\/.*|page|index)\.[jt]sx$/i.test(file);
+    const pageCandidate = routeTargets.has(file) || /(?:^|\/)(?:pages\/.*|page|index)\.[jt]sx$/i.test(file);
     return { file, pageCandidate, routes, calls, imports, definitions, variableLinks, consumers, gaps: node.gaps, elements: elements.get(file) ?? [],
       role: inScope(file, scope) ? "scope" : "dependency",
       evidence: routes.length || calls.length || imports.length || elements.has(file) ? "source" : "directory" };

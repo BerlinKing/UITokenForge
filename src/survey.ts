@@ -23,6 +23,7 @@ export type Observation = {
   counts: Record<string, number>;
   evidence: unknown[];
   omitted: number;
+  pageIndex?: string[];
 };
 export function budgetProvider(provider: Provider, budget = 16000, retry = true, maxUSD?: number) {
   if (!Number.isSafeInteger(budget) || budget < 1) throw new CliError("args");

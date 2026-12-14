@@ -711,3 +711,97 @@ test("chat renders map claims once and completes the three-file read summary", a
   const invalid = await run([call("map"), end('{"claims":["E1.impact","E1.verified"]}')]);
   assert.match(invalid.message, /仅展示工具/);
 });
+
+test("map retains late pages and JSX route targets without sending the local index", async (t) => {
+  const project = await mkdtemp(path.join(tmpdir(), "map-overflow-"));
+  t.after(() => rm(project, { recursive: true }));
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(path.join(project, "pages"));
+  for (let i = 0; i < 62; i++)
+    await writeFile(path.join(project, "pages", i + ".tsx"), 'export default () => <main className={theme}/>;');
+  await writeFile(path.join(project, "PrivateDashboard.tsx"), 'export default () => <button>private label</button>;');
+  await writeFile(path.join(project, "Routes.tsx"),
+    'import View from "./PrivateDashboard"; export const Routes = () => <Route path="/private" element={<View/>}/>;');
+  let output;
+  const answer = await run([], { root: project, session: { model: "local", provider: {
+    async generate(req) {
+      if (req.messages.at(-1).role === "user") return call("map");
+      output = req.messages.at(-1).output;
+      return end();
+    },
+  } } });
+  assert.equal(answer.status, "partial");
+  assert.equal(answer.observations[0].pageIndex.length, 63);
+  assert.match(answer.message, /已展开 8 个/);
+  assert.match(answer.message, /仅识别入口（55 个/);
+  assert.match(answer.message, /PrivateDashboard.tsx/);
+  assert.equal(JSON.parse(output).uninspectedPages, 55);
+  assert.doesNotMatch(output, /PrivateDashboard|private label|\.tsx|pageIndex/);
+});
+
+test("chat protects malformed local commands and recovers from failed requests in the same session", async (t) => {
+  const { chat } = await import("../../dist/agent.js");
+  const { CliError } = await import("../../dist/provider.js");
+  const home = await mkdtemp(path.join(tmpdir(), "chat-recovery-"));
+  t.after(() => rm(home, { recursive: true }));
+  const failures = ["network", "response", "limit", "timeout", "budget", "service", "service"];
+  const input = ["/execute wrong private", "/review", "/unknown private", "password=private",
+    ...failures.slice(1).map(() => "试一次"), "分析页面", "/usage", "/exit"];
+  const log = [], answers = [];
+  let requests = 0;
+  await chat({
+    root, model: "test", allowNetwork: true, prompt: async () => input.shift(),
+    notice: (s) => log.push(s),
+  }, (r) => answers.push(r), {
+    home, env: { OPENAI_API_KEY: "fake" }, provider: () => ({
+      async generate(req) {
+        requests++;
+        assert.doesNotMatch(JSON.stringify(req.messages), /private|password=|\/review/);
+        if (failures.length) throw new CliError(failures.shift());
+        return req.messages.at(-1).role === "user" ? call("map") : end();
+      },
+    }),
+  });
+  assert.equal(requests, 9);
+  assert.equal(log.filter((s) => s.includes("未发送给模型")).length, 3);
+  assert.equal(log.filter((s) => s.includes("可以继续提问")).length, 7);
+  assert.equal(answers.length, 1);
+  assert.match(answers[0].message, /Save/);
+});
+
+test("follow-up requests fresh evidence once and renders only local facts", async () => {
+  const history = [
+    { role: "user", content: "分析页面" },
+    { role: "assistant", content: "map partial" },
+  ];
+  const answer = await run([end("init,map partial"), call("init"), end("invented")],
+    { history, question: "调查主题和样式约定" });
+  assert.match(answer.message, /\.dark/);
+  assert.match(answer.message, /tokens.css/);
+  assert.doesNotMatch(answer.message, /invented|init,map partial/);
+  await assert.rejects(run([end("no evidence"), end("still no evidence")], { history }), { code: "tools" });
+  const trace = await run([locate, color, end('{"focus":"theme","evidence":[1,3]}')]);
+  assert.doesNotMatch(trace.message, /"handle"|<button|matches=/);
+  const consumers = await run([call("consumers", { token: "--color-action" }),
+    end('{"focus":"theme","evidence":[1]}')], { question: "--color-action 能否删除？" });
+  assert.match(consumers.message, /2 条静态引用路径/);
+  assert.match(consumers.message, /apps\/desk\/Page.tsx:2 → Button/);
+  assert.match(consumers.message, /apps\/settings\/Page.tsx:3 → Button/);
+  assert.doesNotMatch(consumers.message, /"file"|没有可核查/);
+});
+
+test("product report keeps conditional dialogs, permission clues, busy controls and context menus local", async (t) => {
+  const project = await mkdtemp(path.join(tmpdir(), "product-states-"));
+  t.after(() => rm(project, { recursive: true }));
+  await writeFile(path.join(project, "Page.tsx"), `
+    export default () => <main onContextMenu={menu}>
+      {error && <dialog open>失败</dialog>}
+      {canDownload && <button disabled={loading}>导出</button>}
+    </main>;`);
+  const r = await run([call("map"), end()], { root: project });
+  assert.match(r.message, /右键菜单/);
+  assert.match(r.message, /error 为真时渲染 dialog/);
+  assert.match(r.message, /canDownload 为真时渲染 button，可能涉及权限/);
+  assert.match(r.message, /disabled 由 loading 控制/);
+  assert.match(r.message, /尚未在浏览器验证/);
+});

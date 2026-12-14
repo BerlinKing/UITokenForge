@@ -18,6 +18,7 @@ type Source = {
   backgrounds: string[];
   dynamic: string[];
   conditional: boolean;
+  states: { line: number; clue: string }[];
 };
 
 function inspect(file: string, text: string, handle: string): Source {
@@ -25,6 +26,10 @@ function inspect(file: string, text: string, handle: string): Source {
   const controls: Control[] = [],
     backgrounds: string[] = [],
     dynamic: string[] = [];
+  const states: Source["states"] = [];
+  function state(n: ts.Node, clue: string) {
+    if (states.length < 8) states.push({ line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, clue });
+  }
   let conditional = false;
   function visit(n: ts.Node) {
     if (
@@ -41,6 +46,22 @@ function inspect(file: string, text: string, handle: string): Source {
         return value && ts.isStringLiteral(value) ? value.text.trim().slice(0, 80) : "";
       };
       const classes = literal("className");
+      for (const prop of props) {
+        const key = prop.name.getText(sf);
+        const value = prop.initializer;
+        if (key === "onContextMenu") state(prop, tag + " 声明右键菜单事件，需核对菜单项及可用条件");
+        if (["disabled", "aria-disabled", "aria-busy", "open"].includes(key) && value &&
+            ts.isJsxExpression(value) && value.expression && ts.isIdentifier(value.expression)) {
+          state(prop, tag + " 的 " + key + " 由 " + value.expression.text + " 控制");
+        }
+      }
+      const parent = ts.isJsxOpeningElement(n) ? n.parent.parent : n.parent;
+      if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          ts.isIdentifier(parent.left)) {
+        const guard = parent.left.text;
+        state(n, guard + " 为真时渲染 " + tag +
+          (/^(can[A-Z]|hasPermission|isAdmin|allowed)/.test(guard) ? "，可能涉及权限，需按角色验证" : ""));
+      }
       const style = props.find((a) => a.name.getText(sf) === "className")?.initializer;
       if (
         style &&
@@ -82,7 +103,7 @@ function inspect(file: string, text: string, handle: string): Source {
     ts.forEachChild(n, visit);
   }
   visit(sf);
-  return { file, handle, controls, backgrounds, dynamic, conditional };
+  return { file, handle, controls, backgrounds, dynamic, conditional, states };
 }
 
 // Keep names and labels local. Give the model opaque handles to continue reading.
@@ -106,11 +127,13 @@ export async function describePages(ws: Workspace, row: Observation) {
     }
   }
   const pages = [];
+  const expanded = new Set<string>();
   const lines: string[] = [];
   const links = new Map<string, Set<string>>();
   for (const entry of entries.filter((e) => e.pageCandidate).slice(0, 8)) {
     const page = await load(entry.file);
     if (!page) continue;
+    expanded.add(entry.file);
     const components = [];
     const calls = [];
     for (const call of entry.calls ?? []) {
@@ -143,6 +166,23 @@ export async function describePages(ws: Workspace, row: Observation) {
           .filter(Boolean)
           .join("。"),
     );
+  }
+  const remaining = (row.pageIndex ?? []).filter((file) => !expanded.has(file));
+  if (remaining.length) {
+    lines.push("\n仅识别入口（" + remaining.length + " 个，尚未展开源码）");
+    const groups = new Map<string, string[]>();
+    for (const file of remaining) {
+      const dir = path.join(ws.scope, path.dirname(file));
+      const files = groups.get(dir) ?? [];
+      files.push(path.basename(file));
+      groups.set(dir, files);
+    }
+    for (const [dir, files] of [...groups].slice(0, 60)) {
+      lines.push("• " + dir + "/  " + files.slice(0, 12).join("、") +
+        (files.length > 12 ? " 等 " + files.length + " 个" : ""));
+    }
+    if (groups.size > 60) lines.push("另有 " + (groups.size - 60) + " 个目录未列出。");
+    lines.push("可用 --scope 指定子目录继续调查。");
   }
   const controls = [];
   const design = new Set<string>();
@@ -192,6 +232,10 @@ export async function describePages(ws: Workspace, row: Observation) {
   }
   if (design.size) lines.push("\n设计意图（推测）", ...design);
   lines.push("\n待验证");
+  for (const source of cache.values()) {
+    for (const { line, clue } of source.states)
+      lines.push("• " + source.file + ":" + line + "  " + clue);
+  }
   if (
     [...cache.values()].some((src) =>
       src.controls.some((c) => c.tag === "button" && !c.bindings.includes("onClick")),
@@ -220,13 +264,14 @@ export async function describePages(ws: Workspace, row: Observation) {
     );
   row.message = [
     "找到 " + row.counts.pages + " 个候选页面，" + row.counts.shared + " 个共享依赖。",
-    ...(pages.length ? ["\n页面与模块"] : []),
+    ...(pages.length ? ["\n页面与模块" + (remaining.length ? "（已展开 " + pages.length + " 个）" : "")] : []),
     ...lines,
     "以上为源码线索，尚未在浏览器验证交互和状态。",
   ].join("\n");
   row.evidence.push(...cache.values());
   return {
     pages,
+    uninspectedPages: remaining.length,
     controls: controls.slice(0, 16),
     inspectedSources: [...cache.values()].map((src) => src.handle),
     controlsOmitted: Math.max(0, controls.length - 16),
