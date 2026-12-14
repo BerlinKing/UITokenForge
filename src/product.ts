@@ -1,0 +1,207 @@
+import ts from "typescript";
+import path from "node:path";
+import type { Workspace } from "./workspace.js";
+import type { Observation } from "./survey.js";
+
+type Entry = {
+  file: string;
+  pageCandidate?: boolean;
+  calls?: { tag: string; target: string; line: number }[];
+  reason?: string;
+  line?: number;
+};
+type Control = { tag: string; line: number; label: string; bindings: string[]; classes: string };
+type Source = {
+  file: string;
+  handle: string;
+  controls: Control[];
+  backgrounds: string[];
+  dynamic: string[];
+  conditional: boolean;
+};
+
+function inspect(file: string, text: string, handle: string): Source {
+  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const controls: Control[] = [],
+    backgrounds: string[] = [],
+    dynamic: string[] = [];
+  let conditional = false;
+  function visit(n: ts.Node) {
+    if (
+      ts.isConditionalExpression(n) ||
+      ts.isIfStatement(n) ||
+      (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+    )
+      conditional = true;
+    if (ts.isJsxOpeningElement(n) || ts.isJsxSelfClosingElement(n)) {
+      const tag = n.tagName.getText(sf);
+      const props = n.attributes.properties.filter(ts.isJsxAttribute);
+      const literal = (key: string) => {
+        const value = props.find((a) => a.name.getText(sf) === key)?.initializer;
+        return value && ts.isStringLiteral(value) ? value.text.trim().slice(0, 80) : "";
+      };
+      const classes = literal("className");
+      const style = props.find((a) => a.name.getText(sf) === "className")?.initializer;
+      if (
+        style &&
+        ts.isJsxExpression(style) &&
+        style.expression &&
+        ts.isTemplateExpression(style.expression)
+      ) {
+        for (const span of style.expression.templateSpans) {
+          if (ts.isIdentifier(span.expression) && dynamic.length < 3) dynamic.push(span.expression.text);
+        }
+      }
+      for (const c of classes.split(/\s+/))
+        if (/^bg-[\w-]+$/.test(c) && backgrounds.length < 3) backgrounds.push(c);
+      if (/^(button|input|select|textarea|a|dialog|form)$/.test(tag) && controls.length < 8) {
+        const child =
+          ts.isJsxOpeningElement(n) && ts.isJsxElement(n.parent) && n.parent.children.length === 1
+            ? n.parent.children[0]
+            : undefined;
+        const label =
+          child && ts.isJsxText(child)
+            ? child.text.trim().slice(0, 60)
+            : literal("aria-label") || literal("placeholder");
+        const bindings = props
+          .map((a) => a.name.getText(sf))
+          .filter((k) =>
+            /^(onClick|onSubmit|onChange|disabled|aria-disabled|aria-busy|aria-expanded|aria-pressed|open|href)$/.test(
+              k,
+            ),
+          );
+        controls.push({
+          tag,
+          label,
+          bindings,
+          classes,
+          line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1,
+        });
+      }
+    }
+    ts.forEachChild(n, visit);
+  }
+  visit(sf);
+  return { file, handle, controls, backgrounds, dynamic, conditional };
+}
+
+// Keep names and labels local. Give the model opaque handles to continue reading.
+export async function describePages(ws: Workspace, row: Observation) {
+  const entries = row.evidence as Entry[];
+  const cache = new Map<string, Source>();
+  let attempts = 0;
+  let incomplete = false;
+  async function load(relative: string) {
+    const file = path.join(ws.scope, relative);
+    if (cache.has(file)) return cache.get(file);
+    if (!/\.[jt]sx$/i.test(file) || attempts++ >= 16) return;
+    try {
+      const { text, handle } = await ws.source(file);
+      const src = inspect(file, text, handle);
+      cache.set(file, src);
+      return src;
+    } catch {
+      ws.signal.throwIfAborted();
+      return;
+    }
+  }
+  const pages = [];
+  const lines: string[] = [];
+  const links = new Map<string, Set<string>>();
+  for (const entry of entries.filter((e) => e.pageCandidate).slice(0, 8)) {
+    const page = await load(entry.file);
+    if (!page) continue;
+    const components = [];
+    const calls = [];
+    for (const call of entry.calls ?? []) {
+      const source = await load(call.target);
+      calls.push(call.tag + "（第 " + call.line + " 行）");
+      if (!source) {
+        incomplete = true;
+        continue;
+      }
+      components.push(source.handle);
+      if (!links.has(source.file)) links.set(source.file, new Set());
+      links.get(source.file)!.add(page.file);
+    }
+    pages.push({ handle: page.handle, components });
+    lines.push(
+      "• " +
+        page.file +
+        "  " +
+        [
+          calls.length ? "调用 " + calls.join("、") : "",
+          page.backgrounds.length ? "可见背景类 " + page.backgrounds.join("、") : "",
+          page.dynamic.length ? "样式类随 " + page.dynamic.join("、") + " 变化" : "",
+          page.conditional ? "存在条件分支，需确认触发方式" : "",
+        ]
+          .filter(Boolean)
+          .join("。"),
+    );
+  }
+  const controls = [];
+  for (const source of cache.values()) {
+    const count = links.get(source.file)?.size ?? 0;
+    if (count > 1) lines.push(count + " 个页面复用 " + source.file + "，调整共享样式时应一起检查。");
+    for (const c of source.controls) {
+      const binding = c.bindings.length
+        ? "声明了 " + c.bindings.join("、")
+        : c.tag === "button"
+          ? "未见显式点击绑定，无法确认点击后的业务结果"
+          : "";
+      const kind = new Map([
+        ["button", "按钮"],
+        ["input", "输入框"],
+        ["select", "下拉选择框"],
+        ["textarea", "文本框"],
+        ["a", "链接"],
+        ["form", "表单"],
+        ["dialog", "对话框"],
+      ]).get(c.tag);
+      const label = c.label ? "「" + c.label + "」" : "";
+      lines.push(
+        "• " +
+          source.file +
+          ":" +
+          c.line +
+          "  " +
+          label +
+          kind +
+          (c.classes ? " 使用样式类 " + c.classes : "") +
+          (binding ? "。" + binding : ""),
+      );
+      if (c.tag === "button" && c.classes.split(/\s+/).includes("primary"))
+        lines.push("  从 primary 类名推测，该按钮用于突出主要操作。实际视觉层级还需核对页面。");
+      controls.push({
+        handle: source.handle,
+        kind: c.tag,
+        hasLabel: !!c.label,
+        bindings: c.bindings,
+        callers: count,
+      });
+    }
+  }
+  for (const gap of entries.filter((e) => e.reason).slice(0, 5)) {
+    lines.push(
+      "• " +
+        path.join(ws.scope, gap.file ?? ".") +
+        (gap.line ? ":" + gap.line : "") +
+        "  " +
+        (gap.reason === "dynamic-class"
+          ? "样式类由运行时数据决定，实际外观待验证（dynamic-class）"
+          : gap.reason),
+    );
+  }
+  if (pages.length < row.counts.pages || incomplete || row.omitted) {
+    row.status = "partial";
+    lines.push("只展开了部分源码，剩余页面或依赖仍需检查。");
+  }
+  if (row.counts.gaps > 5) lines.push("共有 " + row.counts.gaps + " 处静态分析缺口，仅列出前 5 处。");
+  row.message = [
+    "找到 " + row.counts.pages + " 个候选页面，" + row.counts.shared + " 个共享依赖。",
+    ...lines,
+    "以上为源码线索，尚未在浏览器验证交互和状态。",
+  ].join("\n");
+  row.evidence.push(...cache.values());
+  return { pages, controls: controls.slice(0, 16) };
+}

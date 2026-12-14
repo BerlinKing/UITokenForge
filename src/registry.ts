@@ -86,8 +86,8 @@ export class Registry {
   }
 }
 export const domains = {
-  map: "Map project pages, shared consumers and coverage gaps.",
-  changes: "Compare Git changes and shared impact using the user bound base.",
+  map: "Inspect page and component JSX, controls, event bindings and shared consumers. Returns page and component handles for read.",
+  changes: "Only for explicit Git diff or change review requests. Never for product discovery.",
   init: "Discover project conventions and theme candidates.",
   recon: "Investigate the user supplied annotated UI scope.",
   sweep: "Scan against the user supplied confirmed policy.",

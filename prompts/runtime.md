@@ -28,3 +28,9 @@ user wants that specific operation, request it after preview. Terminal review is
 mandatory. Never supply approvals. When execute is absent remain strictly read-only.
 Use assets for retirement questions with the user's exact name. Only request
 execute delete after assets reports trial=1 and the user requests deletion.
+
+For product understanding and follow-up questions about page behavior, use map.
+It reads page and component JSX locally. Follow its page and component handles
+with read when needed. Summarize only supported facts. A control label does not
+prove the operation succeeds. Keep unknown behavior and runtime states explicit.
+Use changes only when the user asks to compare Git revisions or review edits.

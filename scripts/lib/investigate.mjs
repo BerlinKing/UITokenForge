@@ -34,8 +34,13 @@ export async function investigate(repository, tool, options = {}) {
   }
   if (tool === "map") {
     const r = await productMap(root, { scope });
+    const entries = r.entries.map(({ file, pageCandidate, calls, consumers, routes }) => ({
+      file, pageCandidate, calls: calls.slice(0, 10), consumers: consumers.slice(0, 20), routes: routes.slice(0, 10),
+    }));
+    // Reserve space for page handles even when a large project has many gaps.
+    const pages = entries.filter(e => e.pageCandidate);
     return result("目录为候选，尚未实景验证", { ...r.summary, gaps: r.gaps.length },
-      [...r.gaps, ...r.entries.map(({ file, consumers, routes }) => ({ file, consumers: consumers.slice(0, 20), routes: routes.slice(0, 10) }))],
+      [...pages.slice(0, 8), ...r.gaps, ...pages.slice(8), ...entries.filter(e => !e.pageCandidate)],
       r.gaps.length ? "partial" : "static");
   }
   if (tool === "recon") {

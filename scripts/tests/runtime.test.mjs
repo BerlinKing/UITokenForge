@@ -371,3 +371,57 @@ test("A3 suggests a background role and stops on mixed uses", async (t) => {
   await writeFile(path.join(dir, "app.css"), css + " button{color:var(--old)}");
   assert.equal((await preview()).p.files.length, 0);
 });
+
+test("Product follow-up renders local JSX evidence even when the model stops after map and changes", async (t) => {
+  const { chat, formatAnswer } = await import("../../dist/agent.js");
+  const home = await mkdtemp(path.join(tmpdir(), "product-chat-"));
+  t.after(() => rm(home, { recursive: true }));
+  const questions = [
+    "cd /private/test",
+    "npm run build",
+    "node dist/cli.js chat --project scripts/tests/fixtures/agent",
+    "帮我理解这个产品，梳理页面、模块和功能结构。",
+    "请继续阅读页面和组件源码，理解每个页面的业务功能、交互状态和设计意图，用中文总结，不要直接输出 JSON。",
+    "/exit",
+  ];
+  const model = replay([call("init"), call("map"), end(), call("map"), call("changes"), end()]);
+  const requests = [],
+    results = [],
+    notices = [];
+  await chat(
+    {
+      root,
+      model: "test",
+      allowNetwork: true,
+      prompt: async () => questions.shift(),
+      notice: (s) => notices.push(s),
+    },
+    (r) => results.push(r),
+    {
+      home,
+      env: { OPENAI_API_KEY: "fake" },
+      provider: () => ({
+        generate(req) {
+          requests.push(req);
+          return model.generate(req);
+        },
+      }),
+    },
+  );
+  assert.equal(results.length, 2);
+  assert.equal(notices.filter((s) => s.includes("请先输入 /exit")).length, 3);
+  for (const r of results) {
+    const text = formatAnswer(r);
+    assert.match(text, /2 个页面复用/);
+    assert.match(text, /Button.tsx:4.*Save.*未见显式点击绑定/);
+    assert.match(text, /tone/);
+    assert.match(text, /settings\/Page.tsx:3.*dynamic-class/);
+    assert.doesNotMatch(text, /\{"|runtimeVerified=|files=|保存成功/);
+  }
+  assert.match(results[1].message, /无法判断代码变更/);
+  assert.doesNotMatch(JSON.stringify(requests), /Button\.tsx|bg-old-panel|tone|private\/test|apps\/settings/);
+  const { pages, controls } = JSON.parse(requests[2].messages.at(-1).output);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0].components[0], controls[0].handle);
+  assert.equal(controls[0].callers, 2);
+});

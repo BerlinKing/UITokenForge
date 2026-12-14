@@ -56,6 +56,10 @@ export class Workspace {
     this.handles.set(handle, { file, line, version });
     return handle;
   }
+  async source(file: string) {
+    const text = await this.text(file);
+    return { text, handle: this.remember(file, 1, fingerprint(text)) };
+  }
   async lookup(handle: string) {
     const hit = this.handles.get(handle);
     if (!hit) throw new CliError("denied");
@@ -153,15 +157,13 @@ export class Workspace {
       start = Math.max(0, line - 5) + page * pageSize;
     const version = fingerprint(text);
     return {
-      hits: all
-        .slice(start, start + pageSize)
-        .map((s, i) => ({
-          file,
-          line: start + i + 1,
-          part: s.slice(0, 240),
-          role: /<button\b/.test(s) ? "control" : "source",
-          handle: this.remember(file, start + i + 1, version),
-        })),
+      hits: all.slice(start, start + pageSize).map((s, i) => ({
+        file,
+        line: start + i + 1,
+        part: s.slice(0, 240),
+        role: /<button\b/.test(s) ? "control" : "source",
+        handle: this.remember(file, start + i + 1, version),
+      })),
       more: start + pageSize < all.length,
       skipped: 0,
     };

@@ -6,6 +6,7 @@ import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js
 
 import { recall, explain, facts, redactSnippet } from "./context.js";
 import { Task, fingerprint, operations, type Operation } from "./task.js";
+import { describePages } from "./product.js";
 import { Workspace } from "./workspace.js";
 import { registry, domains } from "./registry.js";
 import { projectMemory, type Selection } from "./memory.js";
@@ -165,9 +166,38 @@ async function investigate(
             ? "partial"
             : (answer?.status ?? (observations.length ? "static" : "unsupported"));
     const narrative = trace && focus ? "" : explain(text, receipts);
+    const product = observations.some((o) => o.tool === "map" && o.status !== "blocked");
     const message = observations
-      .map((o) =>
-        [
+      .map((o) => {
+        if (o.tool === "map") return o.message;
+        if (o.tool === "init" && o.status !== "blocked")
+          return (
+            "按目录识别出 " +
+            o.counts.modules +
+            " 个候选模块（" +
+            o.evidence
+              .flatMap((e) => (typeof e === "object" && e && "name" in e ? [String(e.name)] : []))
+              .slice(0, 6)
+              .join("、") +
+            "），共发现 " +
+            o.counts.tokens +
+            " 个颜色 Token，尚未确认设计规范。"
+          );
+        if (
+          o.tool === "changes" &&
+          o.evidence.some((e) => (e as { reason?: string }).reason === "expected-git-root")
+        )
+          return "当前目录不是 Git 仓库根目录，无法判断代码变更。";
+        if (product && ["read", "locate", "files", "select", "search", "references"].includes(o.tool)) {
+          const locations = o.evidence.map((e) => {
+            const hit = e as { file: string; line: number };
+            return hit.file + ":" + hit.line;
+          });
+          return locations.length
+            ? "查阅位置 " + locations.slice(0, 3).join("、") + (locations.length > 3 ? " 等" : "")
+            : "没有找到匹配位置。";
+        }
+        return [
           o.tool + " · " + o.message,
           Object.entries(o.counts)
             .map(([k, v]) => k + "=" + v)
@@ -176,8 +206,8 @@ async function investigate(
           o.omitted ? "另有 " + o.omitted + " 项未展示" : "",
         ]
           .filter(Boolean)
-          .join("\n"),
-      )
+          .join("\n");
+      })
       .join("\n");
     return {
       schema,
@@ -363,6 +393,7 @@ async function investigate(
           name,
           scoped ? { scope: "." } : options,
         )) as Observation;
+        if (name === "map" && result.status !== "blocked") summary = await describePages(ws, result);
       } catch {
         signal.throwIfAborted();
         result = {
@@ -552,6 +583,10 @@ ${help}`);
       )
     ) {
       options.notice(ready);
+      continue;
+    }
+    if (/^(?:cd\s+|npm\s+run\s+build\b|node\s+\S*dist\/cli\.js\b)/.test(question)) {
+      options.notice("已在 Govern UI 会话中，请直接输入问题。要运行终端命令，请先输入 /exit。");
       continue;
     }
     if (question === "/reset") {
