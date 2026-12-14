@@ -52,6 +52,13 @@ try {
   const before = await snapshot(project);
   assert.match(run(bin, "--help"), /Govern UI/);
   assert.equal(run(bin, "--version").trim(), JSON.parse(await readFile(path.join(root, "package.json"))).version);
+  const draft=JSON.parse(run(bin,"batch","draft",".","--color-action"));
+  assert.equal(draft.functions.length,2);
+  const input=path.join(temp,"draft.json");
+  await writeFile(input,JSON.stringify(draft));
+  for(const cmd of [[bin,"batch"],[process.execPath,path.join(installed,"scripts/batch.mjs")]]) {
+    assert.throws(()=>run(...cmd,"apply",".",input),e=>e.status===2 && JSON.parse(e.stdout).status==="blocked");
+  }
   const identity=JSON.parse(run(bin,"batch","identity","."));
   assert.deepEqual(identity,JSON.parse(run(process.execPath,path.join(installed,"scripts/batch.mjs"),"identity",".")));
   const map = JSON.parse(run(bin, "map", "--json"));
@@ -88,7 +95,15 @@ try {
   await mkdir(path.dirname(config));
   const settings=JSON.stringify({version:1,provider:"openai",endpoint:(await import(path.join(installed,"dist/provider.js"))).endpoint,model:"test",credential:"environment"});
   await writeFile(config,settings);
+  // Exercise npm replacing an older local distribution with the current archive.
+  const old=path.join(temp,"old");
+  await mkdir(old);
+  await writeFile(path.join(old,"package.json"),JSON.stringify({name:"ui-token-forge",version:"0.0.1"}));
+  npm("pack","--silent","--pack-destination",temp,old);
+  npm("install","--prefix",prefix,"--no-audit","--no-fund","--ignore-scripts",path.join(temp,"ui-token-forge-0.0.1.tgz"));
+  assert.equal(JSON.parse(await readFile(path.join(installed,"package.json"))).version,"0.0.1");
   npm("install","--prefix",prefix,"--omit=dev","--no-audit","--no-fund","--ignore-scripts",path.join(temp,archive));
+  assert.equal(run(bin,"--version").trim(),JSON.parse(await readFile(path.join(root,"package.json"))).version);
   assert.equal(await readFile(config,"utf8"),settings);
   run(bin,"config","clear");
   await assert.rejects(readFile(config),{code:"ENOENT"});

@@ -2,7 +2,7 @@
 
 **Understand the styles in your frontend. Define shared tokens. Review changes with evidence.**
 
-UITokenForge is a Codex Skill for designers who work with code, individual developers, and product teams maintaining existing interfaces. It inventories styles from source, provides an editable semantic Token specification, and helps Codex plan and verify scoped UI improvements.
+UITokenForge offers a standalone Govern UI CLI and a Codex Skill. Both use local tools to inventory styles, trace Token usage across components and verify scoped UI changes. The CLI can use your own model credentials. The Skill uses its host.
 
 Start with a single page or module. Expand into a shared governance workflow when you need it.
 
@@ -30,6 +30,10 @@ The same core workflow supports both. Team records are maintained through Codex 
 ## Standalone CLI preview
 
 Run the local tools with Node.js 20+ and Git. From this checkout, run `npm ci`, then `npm start -- map /path/to/frontend` or `npm start -- changes /path/to/frontend`. Both work without Codex or an API key. The optional `connect` command tests OpenAI tool calling. Use `npm start -- ask "Where does the text color come from?" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4` for a read-only, model-assisted trace with your own key. See the [CLI guide](docs/cli.md) for local installation and credential handling.
+
+### Review a scoped change
+
+Run `npm run build`, then `node dist/cli.js batch draft /path/to/frontend --color-action` to inspect the expected state matrix. A draft supplies candidate locations and leaves coverage unverified. Fill in the product intent, bindings and browser steps before using `batch preview`. See the [batch guide](docs/cli.md#本地批次) for the interactive approval, rollback and privacy boundaries. The CLI and Skill share this gate. The legacy scripts remain available separately.
 
 ## Install the Codex Skill
 

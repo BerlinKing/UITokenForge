@@ -265,6 +265,7 @@ export function historyMatch(registry, finding, context, now = Date.now()) {
   const all = [...registry.exceptions.map(record=>({record,kind:"exception"})),
     ...registry.decisions.map(record=>({record,kind:"decision"}))];
   const candidates = all.filter(({record:r})=>r && !r.cancelled &&
+    (!r.context || !context || ["file","line","column","role","theme","state","property"].every(k=>!r.context[k] || r.context[k]===(finding[k]??context[k]))) &&
     (!r.paths?.length || matchGlobList(finding.file,r.paths)) &&
     (!r.ruleIds?.length || r.ruleIds.includes(finding.ruleId)) &&
     (!r.match || finding.value.includes(r.match) || finding.evidence?.includes(r.match)));

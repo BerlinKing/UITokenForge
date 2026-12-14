@@ -18,20 +18,31 @@ const tools = Object.entries(names).map(([name, description]) => ({
   name, description, parameters: { type: "object", properties: {}, required: [], additionalProperties: false },
 }));
 
-export function budgetProvider(provider: Provider, budget = 16000) {
-  let spent = 0;
+export function budgetProvider(provider: Provider, budget = 16000, retry = true) {
+  let spent = 0, input = 0, output = 0, estimated = 0;
   return {
     get spent() { return spent; },
+    get usage() {
+      const priceIn=Number(process.env.GOVERN_UI_INPUT_USD_PER_MILLION);
+      const priceOut=Number(process.env.GOVERN_UI_OUTPUT_USD_PER_MILLION);
+      const usdEstimate = !estimated && [priceIn,priceOut].every(n=>Number.isFinite(n) && n>=0) ?
+        (input*priceIn+output*priceOut)/1_000_000 : null;
+      return {input,output,estimated,usdEstimate};
+    },
     async generate(req: ModelRequest, signal?: AbortSignal) {
       for (let attempt = 0; ; attempt++) {
         signal?.throwIfAborted();
         if (spent >= budget) throw new CliError("budget");
         try {
           const reply = await provider.generate(req, signal);
-          spent += reply.usage ? reply.usage.input + reply.usage.output : Math.ceil(JSON.stringify([req, reply]).length / 2);
+          if (reply.usage && [reply.usage.input,reply.usage.output].every(n=>Number.isSafeInteger(n) && n>=0)) {
+            input+=reply.usage.input;
+            output+=reply.usage.output;
+          } else estimated+=Math.ceil(JSON.stringify([req, reply]).length / 2);
+          spent=input+output+estimated;
           return reply;
         } catch (e) {
-          if (attempt || !(e instanceof CliError) || e.code !== "service") throw e;
+          if (!retry || attempt || !(e instanceof CliError) || e.code !== "service") throw e;
         }
       }
     },

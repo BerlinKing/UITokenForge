@@ -18,6 +18,7 @@ type Investigation = Connection & Scope & {
 type Focus = "source" | "cascade" | "theme";
 type Result = {
   schema: "governui.ask/1";
+  usage?: ReturnType<typeof budgetProvider>["usage"];
   observations?: Observation[];
   status: "blocked" | "static" | "partial" | "needs-location" | "unsupported";
   message: string;
@@ -127,9 +128,10 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   options.signal?.addEventListener("abort", stop, { once: true });
   const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? 60000);
   try {
-    const limited = options.session ? provider : budgetProvider(provider);
-    if (!at) return await survey(options, model, limited, controller.signal, question);
-    return await investigate(options, model, limited, controller.signal, question, at);
+    const meter=budgetProvider(provider,16000,!options.session);
+    const result = !at ? await survey(options,model,meter,controller.signal,question)
+      : await investigate(options,model,meter,controller.signal,question,at);
+    return {...result,usage:meter.usage};
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
@@ -167,6 +169,7 @@ export async function chat(options: Connection & Scope & { remember?:boolean; re
     if (!question || ["/exit", "/quit"].includes(question)) break;
     if (question === "/reset") { history.length = 0; clearDecisions(); await flush(); continue; }
     if (question === "/forget") { history.length = 0; clearDecisions(); await memory.clear(); remember=false; continue; }
+    if (question === "/usage") {options.notice(JSON.stringify(session.provider.usage)); continue;}
     if (question === "/history") { options.notice(stripVTControlCharacters(JSON.stringify(history))); continue; }
     if (question === "/undo") { history.splice(-2); await flush(); continue; }
     if (question === "/save") { remember=true; await flush(); continue; }

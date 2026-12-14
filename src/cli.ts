@@ -8,7 +8,7 @@ import { CliError } from "./provider.js";
 
 const help = `Govern UI · 本地 UI 治理工具
 
-  govern-ui batch draft 目录 --token-name\n  govern-ui batch identity 目录 | batch preview|verify|apply|resume|rollback|assets|delete 目录 清单.json
+  govern-ui batch draft 目录 --token-name\n  govern-ui batch identity 目录 | batch preview|verify|apply|series|resume|rollback|assets|delete 目录 清单.json
   govern-ui map [项目目录] [--scope 路径] [--recon 文件] [--previous 文件] [--json]
   govern-ui changes [项目目录] [--scope 路径] [--base 提交] [--staged] [--json]
   govern-ui chat [--project 目录] [--model 模型ID] [--remember] [--resume]
@@ -18,7 +18,7 @@ const help = `Govern UI · 本地 UI 治理工具
   govern-ui config clear\n  govern-ui --help | --version
 
 map 和 changes 默认使用当前目录，不需要 API Key 或模型连接。
-connect 仅测试 OpenAI 连接与工具调用，可能产生费用。模型可用 OPENAI_MODEL 指定。
+connect 测试所选服务商的连接与工具调用，可能产生费用。默认使用 OpenAI，可用 OPENAI_MODEL 指定模型。
 从 OPENAI_API_KEY、已保存的系统凭据或隐藏输入读取 Key。非交互模式需 --allow-network。
 ask 支持项目调查、变更检查和指定元素的颜色追踪。问题和匿名证据关系将发送给模型。`;
 
@@ -102,7 +102,7 @@ async function main([command, ...args]: string[]) {
     if (command === "chat") {
       if (!prompt) throw new CliError("args");
       const { chat, formatAnswer } = await import("./agent.js");
-      console.error("/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
+      console.error("/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
       await chat({ ...options, ...scope, prompt, remember:values.remember, resume:values.resume }, result => console.log(formatAnswer(result)));
       return;
     }

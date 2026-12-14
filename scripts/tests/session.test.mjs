@@ -46,3 +46,20 @@ for(const kind of ["anthropic","compatible"]) test(kind+" round trip, IDs, usage
   await assert.rejects(provider.generate(request,AbortSignal.abort()),{code:"cancelled"});
   await assert.rejects(alternative(kind,"https://example.invalid/v1","test",async()=>new Response("",{status:429})).generate(request),{code:"limit"});
 });
+
+test("provider costs use explicit prices only with complete token counts",async t=>{
+  const {budgetProvider}=await import("../../dist/survey.js");
+  const keys=["GOVERN_UI_INPUT_USD_PER_MILLION","GOVERN_UI_OUTPUT_USD_PER_MILLION"];
+  for(const [i,k] of keys.entries()){
+    const old=process.env[k];
+    t.after(()=>{if(old===undefined) delete process.env[k];else process.env[k]=old;});
+    process.env[k]=String(i+1);
+  }
+  let count=0;
+  const meter=budgetProvider({generate:async()=>({text:"",calls:[],usage:count++?undefined:{input:10,output:20}})});
+  await meter.generate({});
+  assert.equal(meter.usage.usdEstimate,0.00005);
+  await meter.generate({});
+  assert.ok(meter.usage.estimated>0);
+  assert.equal(meter.usage.usdEstimate,null);
+});
