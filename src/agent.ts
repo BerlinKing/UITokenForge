@@ -140,6 +140,14 @@ async function investigate(options: Investigation, model: string, provider: Prov
       task.plan(steps);
       options.notice("计划 "+steps.join(" → "));
       summary={steps};
+    }else if(name==="assets"){
+      if(ws.scope!==".")return need("清理前须核查完整项目。");
+      const {inspectAsset}=await import(new URL("../scripts/lib/autonomy.mjs",import.meta.url).href);
+      try{
+        const asset=await inspectAsset(ws.root,String(args.name),options);
+        proposal=asset.proposal;
+        result=asset.observation;
+      }catch{return need("请指明资产名称。");}
     }else if(name==="execute"){
       const {executePlan}=await import(new URL("../scripts/lib/autonomy.mjs",import.meta.url).href);
       result=await executePlan(ws.root,proposal,action,options.approve,signal,options.home);
@@ -345,7 +353,7 @@ ${help}`);
     }
     let result: Result;
     try {
-      const request=question.match(/^\/execute (apply|verify) (.+)$/);
+      const request=question.match(/^\/execute (apply|verify|delete) (.+)$/);
       result = await askAgent({ ...options,execute:request?.[1], question:request?.[2]??question, session, history,decisions,scopes,selection,endpoint:auth.url });
     } catch (error) {
       if (!(error instanceof CliError) || error.code !== "tools") throw error;

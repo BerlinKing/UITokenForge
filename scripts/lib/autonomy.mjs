@@ -202,7 +202,7 @@ export async function propose(root, token, options) {
 
 export async function authorizePlan(root, proposal, approve) {
   const { p, m } = proposal;
-  if (p.blocks.length || !p.files.length || !approve) return false;
+  if (p.blocks.length || (!p.files.length && !proposal.asset) || !approve) return false;
   const ok = await approve("review plan and exemptions", {
     id: p.id,
     project: m.project,
@@ -210,6 +210,8 @@ export async function authorizePlan(root, proposal, approve) {
     spec: m.spec,
     origin: m.origin,
     files: p.files,
+    asset: m.asset,
+    assetDigest: m.assetDigest,
     skipped: p.skipped,
     checks: m.checks,
     coverage: m.functions.map(({ page, module, feature, states }) => ({
@@ -221,7 +223,7 @@ export async function authorizePlan(root, proposal, approve) {
         .map((s) => [s.state, s.selector, s.property, s.expected, s.theme]),
       exemptions: states.filter((s) => s.na).map((s) => [s.state, s.basis, s.reason]),
     })),
-    recovery: "govern-ui recover rollback " + p.id,
+    recovery: proposal.asset ? "local SVG backup" : "govern-ui recover rollback " + p.id,
   });
   return ok && (await inventory(root)).source === m.source && digest([m.project, m]) === p.id;
 }
@@ -248,11 +250,17 @@ export async function executePlan(root, proposal, action, approve, signal, home)
     if (
       !proposal ||
       !approve ||
-      !["verify", "apply"].includes(action) ||
+      (proposal.asset ? action !== "delete" : !["verify", "apply"].includes(action)) ||
       !(await authorizePlan(root, proposal, gate))
     )
       return response("blocked", "没有可执行的已复核计划或授权已失效。");
     const result = await batch(action, root, proposal.m, gate, home);
+    if (action === "delete")
+      return response(
+        result.status === "deleted" ? "verified" : "blocked",
+        result.status === "deleted" ? "隔离试删、删除及复验通过。" : "删除未完成，请检查恢复记录。",
+        result,
+      );
     const ok = result.status === "verified" || result.accepted === true;
     return response(
       ok ? "verified" : result.status === "verification-failed" ? "failed" : "blocked",
@@ -271,4 +279,54 @@ export async function executePlan(root, proposal, action, approve, signal, home)
         : "上次操作未完成",
     });
   }
+}
+
+// An asset investigation never reuses a source-edit proposal. Bind the exact
+// file contents and only offer a trial when a single static matrix is known.
+export async function inspectAsset(root, name, options) {
+  const inv = await inventory(root);
+  if (!name || !options.question.includes(name) || !/^([\w./-]+)$/.test(name)) throw Error("Name required");
+  const matches = inv.assets.filter(
+    (f) => f === name || f.endsWith("/" + name) || f.endsWith("/" + name + ".svg"),
+  );
+  const item = name.startsWith("--") ? name : matches.length === 1 ? matches[0] : undefined;
+  const findings = item ? await batch("assets", root, { asset: item }) : { action: "investigate", matches };
+  let proposal;
+  const tokens = [...new Set(inv.refs.filter((r) => !r.alias).map((r) => r.name))];
+  if (
+    findings.action === "trial" &&
+    tokens.length === 1 &&
+    inv.icons.has(item) &&
+    [...inv.sources.keys()].every((f) => /\.(html|css)$/.test(f))
+  ) {
+    const { m, p } = await propose(root, tokens[0], { question: "", url: "http://127.0.0.1/" });
+    const map = p.map;
+    if (
+      !map.errors.length &&
+      !map.gaps.length &&
+      !map.unowned.length &&
+      !map.counts.red &&
+      map.counts.yellow
+    ) {
+      m.asset = item;
+      m.assetDigest = digest(inv.icons.get(item));
+      proposal = { m, p: { ...p, id: digest([m.project, m]), files: [], blocks: [] }, asset: true };
+    }
+  }
+  return {
+    proposal,
+    observation: {
+      tool: "assets",
+      status: proposal || findings.action === "retain" ? "static" : "partial",
+      message: "资产建议 " + findings.action + (proposal ? "，仅可请求隔离试删。" : "，保留原文件。"),
+      counts: {
+        matches: matches.length,
+        trial: proposal ? 1 : 0,
+        risks: findings.risks?.length ?? 0,
+        references: findings.references?.length ?? findings.usages?.length ?? 0,
+      },
+      evidence: [findings],
+      omitted: 0,
+    },
+  };
 }

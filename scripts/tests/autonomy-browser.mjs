@@ -85,6 +85,26 @@ try {
   await writeFile(file, after);
   assert.equal((await recover(root, "rollback", id, approve, dir)).status, "rolled-back");
   assert.equal(await readFile(file, "utf8"), css);
+  await rm(path.join(root, "package.json"));
+  await mkdir(path.join(root, "src/icons"), { recursive: true });
+  const icon = path.join(root, "src/icons/obsolete.svg");
+  await writeFile(icon, '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+  const cleanup = async (approve) =>
+    run({
+      question: "清理 obsolete.svg",
+      execute: "delete",
+      approve,
+      session: {
+        model: "fixture",
+        provider: replay([call("assets", { name: "obsolete.svg" }), call("execute", { action: "delete" })]),
+      },
+    });
+  assert.equal((await cleanup(async () => false)).status, "blocked");
+  assert.ok(await readFile(icon, "utf8"));
+  gates.length = 0;
+  assert.equal((await cleanup(approve)).status, "verified");
+  assert.deepEqual(gates, ["review plan and exemptions", "isolated trial and local browser", "delete"]);
+  await assert.rejects(readFile(icon), { code: "ENOENT" });
   console.log("Agent baseline, selective apply, dark regression, engineering, resume and rollback passed");
 } finally {
   server.closeAllConnections();

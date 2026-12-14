@@ -15,6 +15,7 @@ const help = `Govern UI · 本地 UI 治理工具
   模型命令可指定 --provider openai|anthropic|compatible
   govern-ui ask "问题" [--scope 路径] [--base 提交] [--staged] [--spec 文件 --confirmed-spec] [--recon 文件] [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
   govern-ui ask "迁移 --old 到 --new" --url http://127.0.0.1:3000/ [--execute verify|apply] [--checks test,build]
+  govern-ui ask "清理 obsolete.svg" --execute delete
   govern-ui recover resume|rollback 批次号 [项目目录]
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
   govern-ui config clear\n  govern-ui --help | --version
@@ -93,7 +94,7 @@ async function main([command, ...args]: string[]) {
   } });
   if (command !== "ask" && values.at !== undefined) throw new CliError("args");
   if (command === "connect" && Object.keys(values).some(k => !["model","json","allow-network","provider"].includes(k))) throw new CliError("args");
-  if(values.execute!==undefined && (command!=="ask"||!["verify","apply"].includes(values.execute)))throw new CliError("args");
+  if(values.execute!==undefined && (command!=="ask"||!["verify","apply","delete"].includes(values.execute)))throw new CliError("args");
   const prompt = interactive && !values.json ? ask : undefined;
   if (!command) {
     console.error(`Govern UI · ${process.cwd()}\n本地调查可使用 govern-ui map 或 govern-ui changes。颜色溯源可使用 govern-ui ask "文字颜色来自哪里？"。`);
@@ -116,7 +117,7 @@ async function main([command, ...args]: string[]) {
     if (command === "chat") {
       if (!prompt) throw new CliError("args");
       const { chat, formatAnswer } = await import("./agent.js");
-      console.error("/execute verify|apply 目标 仅本轮请求执行，/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
+      console.error("/execute verify|apply|delete 目标 仅本轮请求执行，/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
       await chat({ ...options, ...scope, prompt, remember:values.remember, resume:values.resume }, result => console.log(formatAnswer(result)));
       return;
     }

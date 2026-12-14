@@ -1,3 +1,4 @@
+import { watch, writeFileSync, existsSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { mkdtemp, writeFile, readFile, mkdir, rm, access } from "node:fs/promises";
@@ -129,6 +130,17 @@ try {
     /Incomplete/,
   );
   await access(icon);
+  await writeFile(page, html);
+  // A concurrent project change during the final browser run invalidates the trial.
+  const watcher = watch(path.dirname(icon), () => {
+    if (!existsSync(icon)) writeFileSync(page, html + "<!-- drift -->");
+  });
+  try {
+    assert.equal((await run("delete")).status, "restored");
+    await access(icon);
+  } finally {
+    watcher.close();
+  }
   await writeFile(page, html);
   assert.equal((await run("delete")).status, "deleted");
   await assert.rejects(access(icon));

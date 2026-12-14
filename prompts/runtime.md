@@ -25,3 +25,5 @@ For a migration request call preview with the original Token. Inspect coverage
 and revise plans for unresolved consumers. Only when execute is offered and the
 user wants that specific operation, request it after preview. Terminal review is
 mandatory. Never supply approvals. When execute is absent remain strictly read-only.
+Use assets for retirement questions with the user's exact name. Only request
+execute delete after assets reports trial=1 and the user requests deletion.

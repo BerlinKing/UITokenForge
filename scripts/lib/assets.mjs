@@ -125,6 +125,7 @@ export async function cleanup(inv, m, approve, home) {
   )
     return { status: "blocked", findings };
   const original = await readSource(inv.root, name);
+  if (m.assetDigest && m.assetDigest !== digest(original)) throw Error("Asset drift");
   const file = path.join(inv.root, name);
   if (!/<svg\b/.test(original) || (await lstat(file)).nlink !== 1) throw Error("Invalid icon");
   const details = {
@@ -166,7 +167,8 @@ export async function cleanup(inv, m, approve, home) {
   });
   await unlink(file);
   try {
-    if ((await staticCheck(inv.root, m)) !== baseline) throw Error("Regression");
+    if ((await staticCheck(inv.root, m)) !== baseline || (await inventory(inv.root)).source !== inv.source)
+      throw Error("Regression");
     return { status: "deleted", backup, name };
   } catch {
     await writeFile(file, original, { flag: "wx" });
