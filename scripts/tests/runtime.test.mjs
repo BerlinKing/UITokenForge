@@ -41,7 +41,7 @@ import { Workspace } from "../../dist/workspace.js";
 import { cp, mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
 import path from "node:path";
 import {tmpdir} from "node:os";
-const call=(name,args={},id=name)=>({text:"",calls:[{role:"call",name,id,arguments:JSON.stringify(args)}]});
+const call=(name,args={},id=name)=>({usage:{input:2000,output:50},text:"",calls:[{role:"call",name,id,arguments:JSON.stringify(args)}]});
 const end=(text="DONE")=>({text,calls:[]});
 const run=(replies,options={})=>askAgent({root,question:"保存按钮的文字颜色来自哪里？",notice(){},
   session:{model:"test",provider:replay(replies)},...options});
@@ -150,4 +150,10 @@ test("A3 approval binds source, exact offsets, reviewed exemptions and immutable
  assert.equal(await authorizePlan(dir,plan),false);
  assert.equal(await authorizePlan(dir,plan,async()=>false),false);
  assert.equal(await authorizePlan(dir,plan,async()=>{await writeFile(path.join(dir,"app.css"),css+" ");return true}),false);
+});
+
+test("Host plan can name investigation tools without executing them",async()=>{
+ const r=await run([call("plan",{steps:"locate,trace_color,compare,map,consumers,verify,deliver"}),locate,color,end()]);
+ assert.deepEqual(r.task.plans.at(-1),["locate","inspect","compare","consumers","consumers","verify","deliver"]);
+ assert.deepEqual(r.task.steps.map(s=>s.tool),["plan","locate","trace_color"]);
 });

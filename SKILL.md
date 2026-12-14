@@ -7,7 +7,7 @@ description: Map frontend product modules, inventory real atomic styles, define 
 
 ## Start with the user's question
 
-Use the [shared governance rules](prompts/system.md). For color questions, use the [trace guide](prompts/trace-color.md) for property selection. The tool-call and JSON response protocol in that guide is specific to the standalone runtime. In the Skill, use the host model and call the local commands below directly. Do not start a second model session or request an API key.
+Use the [shared governance rules](prompts/system.md). For color questions, choose color for text, background-color for surfaces or border-color for outlines. Locate an unpinned control by label in JSX first. Ask only if the control is ambiguous. The standalone CLI prompt templates are private to that runtime. In the Skill, use the host model and call the local commands below directly. Do not start a second model session or request an API key.
 
 Translate the request into a structured task. Select the smallest relevant investigation. Run `node <skill-dir>/scripts/govern.mjs plan <repo> --task '<JSON>'` for a read-only summary. Add `--json` for replayable evidence. See [task inputs and examples](docs/plan.md). Keep task data in memory. Never write a task file, configuration, report or baseline in a read-only project.
 

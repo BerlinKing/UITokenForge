@@ -136,7 +136,8 @@ async function investigate(options: Investigation, model: string, provider: Prov
     let result:Observation|undefined;
     let summary:Record<string,unknown>={};
     if(name==="plan"){
-      const steps=String(args.steps).split(",").map(s=>s.trim()) as Operation[];
+      const aliases=new Map<string,Operation>([["trace_color","inspect"],["map","consumers"],["read","inspect"],["search","locate"],["references","consumers"],["assets","inspect"]]);
+      const steps=String(args.steps).split(",").map(s=>aliases.get(s.trim())??s.trim()) as Operation[];
       task.plan(steps);
       options.notice("计划 "+steps.join(" → "));
       summary={steps};
