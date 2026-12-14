@@ -1,5 +1,5 @@
 import { alternative } from "./adapters.js";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -145,4 +145,15 @@ export async function connect(options: Connection, deps?: Parameters<typeof auth
   const usage = await probe(provider, model, options.signal);
   await saveSettings();
   return { status: "connected", provider: kind, endpoint: kind==="openai" ? endpoint : url, model, toolCalling: true, usage };
+}
+
+export async function clearConfig(home=homedir()) {
+  const dir=path.join(home,".govern-ui");
+  const file=path.join(dir,"config.json");
+  try {
+    if ((await lstat(dir)).isSymbolicLink() || !(await lstat(file)).isFile()) throw new CliError("storage");
+    if (await load(file)) await rm(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code!=="ENOENT") throw new CliError("storage");
+  }
 }

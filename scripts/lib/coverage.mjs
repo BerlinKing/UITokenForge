@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { realpath, readdir } from "node:fs/promises";
+import { realpath, readdir, lstat } from "node:fs/promises";
 import path from "node:path";
 import postcss from "postcss";
 import { readSource, sourceGraph, reachable } from "./product-map.mjs";
@@ -34,6 +34,7 @@ export async function inventory(dir) {
     }
   }
   await walk("");
+  const info=await lstat(root);
   const graph = sourceGraph(new Map([...sources].filter(([f])=>/\.(?:[mc]?[jt]sx?|css|less|scss|sass)$/.test(f))));
   const definitions = [], refs = [], literals = [];
   for (const [file,text] of sources) {
@@ -61,7 +62,7 @@ export async function inventory(dir) {
       }
     });
   }
-  return {root, project:digest(root), source:digest([...sources].map(([k,v])=>[k,digest(v)])), sources,assets,graph,gaps,definitions,refs,literals};
+  return {root, project:digest([root,info.dev,info.ino]), source:digest([...sources].map(([k,v])=>[k,digest(v)])), sources,assets,graph,gaps,definitions,refs,literals};
 }
 
 export function trace(inv,token) {
@@ -91,13 +92,13 @@ export function coverage(inv,manifest,observations = new Map()) {
     const seen = new Set();
     for (const r of f.states) {
       const condition = JSON.stringify([r.state,r.theme,r.viewport,r.locale,r.data,r.role]);
-      if (!filled(r.id) || ids.has(r.id) || !filled(r.state) || seen.has(condition) || !filled(r.reason))
+      if (["status","evidence","key"].some(k=>Object.hasOwn(r,k)) || !filled(r.id) || ids.has(r.id) || !filled(r.state) || seen.has(condition) || !filled(r.reason))
         errors.push("invalid or duplicate state "+r.id);
       ids.add(r.id);
       seen.add(condition);
       let status = "red", evidence;
       if (r.na) {
-        if (r.na!==true || r.file || r.url || r.steps || !filled(r.basis) || /unknown|blocked|not found|未查|未知|未检查|受阻|未找到|无结果|未搜索|无权限|无法登录/i.test(r.reason+" "+r.basis))
+        if (f.states.some(other=>other!==r && other.state===r.state) || r.na!==true || r.file || r.url || r.steps || !filled(r.basis) || /pending investigation|unknown|blocked|not found|未查|未知|未检查|受阻|未找到|无结果|未搜索|无权限|无法登录/i.test(r.reason+" "+r.basis))
           errors.push("invalid exemption "+r.id);
         else status = "white";
       } else {
@@ -120,7 +121,7 @@ export function coverage(inv,manifest,observations = new Map()) {
   const failures = rows.filter(r=>r.status==="green" && !r.evidence.pass).length;
   const complete = !!total && !errors.length && !unowned.length && !inv.gaps.length && counts.green===total;
   return {rows,errors,reverse,unowned,gaps:inv.gaps,counts,passed:counts.green-failures,failures,
-    rate:total && !errors.length ? counts.green/total : null,complete,accepted:complete && !failures};
+    rate:total && !errors.length && (!unowned.length && !inv.gaps.length || counts.green<total) ? counts.green/total : null,complete,accepted:complete && !failures};
 }
 
 export function review(inv,m) {
@@ -138,6 +139,7 @@ export function review(inv,m) {
           digest(cat.history?.at(-1)?.rows??[])!==digest(cat.rows)) errors.push("stale category "+cat.id);
       for (const row of cat.rows) {
         if (cat.id!=="color" || !Object.hasOwn(spec.canonicalTokens??{},row.name)) manual.push([cat.id,row.name]);
+        else if (spec.canonicalTokens[row.name].frameworkHash!==digest(row)) errors.push("unreviewed framework binding "+row.name);
       }
     }
   }
@@ -148,18 +150,35 @@ export function review(inv,m) {
     changes.push({name,type:!old[name]?"added":!current[name]?"removed":"changed",consumers:trace(inv,name).usages,invalidates:!!old[name]});
   }
   for (const [from,rule] of Object.entries(spec.legacyTokens??{})) {
-    const to=rule.replacement, target=current[to], bindings=inv.definitions.filter(d=>d.name===to);
-    if (rule.tier!=="T0" || !target || !bindings.length || !filled(rule.role) || rule.role!==target.role || rule.locked || from===to)
+    const to=rule?.replacement, target=current[rule?.token??to], bindings=inv.definitions.filter(d=>d.name===(rule?.token??to));
+    if (!rule || rule.tier!=="T0" || !target || !bindings.length || !filled(rule.role) || rule.role!==target.role || rule.locked || from===to)
       manual.push([from,"missing adapter, semantic mismatch or locked"]);
     else rules.push({from,to,role:rule.role,bindings});
   }
   const cards = (m.edits??[]).map(e=>{
-    const scope=digest([inv.project,inv.source,spec,e]);
+    const scope=digest([inv.project,inv.source,spec,m.framework,m.origin,m.functions,e]);
     const rule=rules.find(r=>r.from===e.from && r.to===e.to && r.role===e.role);
     const decision=m.decisions?.[scope];
     const valid = ["change","keep","defer"].includes(decision?.choice) && filled(decision.reason);
-    return {scope,edit:e,tier:rule?"T0":"T2",fixable:!!rule,authorized:false,options:["change","keep","defer"],
+    return {scope,edit:e,tier:rule?"T0":spec.legacyTokens?.[e.from]?.tier==="T1"?"T1":"T2",fixable:!!rule,authorized:false,options:["change","keep","defer"],
       recommendation:rule?"change":"defer",impact:trace(inv,e.from),decision:valid?decision:null};
   });
   return {errors,manual,rules,changes,cards,specHash:digest(spec),counterexamples:inv.literals};
+}
+
+// Deliberately leave every uninvestigated condition red. No generated exemption
+// or automatic mapping is allowed to stand in for a product decision.
+export function draft(inv,token) {
+  if (!/^--[\w-]+$/.test(token)) throw Error("Expected a CSS custom property");
+  const reverse=trace(inv,token);
+  const paths=reverse.usages.filter(u=>!u.alias);
+  if (!paths.length) paths.push({});
+  return {schema:"governui.batch/1",project:inv.project,source:inv.source,token,
+    origin:"",spec:{schema:"uitokenforge.spec/2",project:inv.project,version:"1",canonicalTokens:{},legacyTokens:{}},
+    confirmed:null,decisions:{},edits:[],functions:paths.map((u,index)=>({
+      page:u.call?.file??u.file??"",module:u.call?.tag??"",feature:"",
+      states:required.map(state=>({id:(index+1)+"-"+state,state,reason:"pending investigation",condition:"",
+        file:u.call?.file??u.file,line:u.call?.line??u.line,anchor:"",ref:u.file,offset:u.offset,property:u.property,
+        token:u.name??token,theme:state==="dark"?"dark":"light",viewport:{width:1280,height:800},steps:[]}))
+    }))};
 }

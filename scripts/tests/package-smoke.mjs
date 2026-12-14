@@ -38,7 +38,7 @@ try {
   npm("install", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", path.join(temp, archive));
   const bin = path.join(prefix, "node_modules/.bin/govern-ui");
   const installed = path.join(prefix, "node_modules/ui-token-forge");
-  for (const rel of ["prompts/system.md", "prompts/trace-color.md", "SKILL.md", "agents/openai.yaml", "docs/plan.md", "assets/artifacts/shell.html", "scripts/govern.mjs"]) {
+  for (const rel of ["prompts/system.md", "prompts/trace-color.md", "SKILL.md", "agents/openai.yaml", "docs/plan.md", "assets/artifacts/shell.html", "scripts/govern.mjs", "scripts/batch.mjs", "LICENSE", "docs/cli.md"]) {
     assert.ok((await readFile(path.join(installed, rel))).length);
   }
   assert.ok(!(await readdir(path.join(prefix, "node_modules"))).includes("playwright"));
@@ -52,6 +52,8 @@ try {
   const before = await snapshot(project);
   assert.match(run(bin, "--help"), /Govern UI/);
   assert.equal(run(bin, "--version").trim(), JSON.parse(await readFile(path.join(root, "package.json"))).version);
+  const identity=JSON.parse(run(bin,"batch","identity","."));
+  assert.deepEqual(identity,JSON.parse(run(process.execPath,path.join(installed,"scripts/batch.mjs"),"identity",".")));
   const map = JSON.parse(run(bin, "map", "--json"));
   assert.equal(map.summary.pages, 2);
   assert.deepEqual(JSON.parse(run(process.execPath, path.join(installed, "scripts/govern.mjs"), "map", ".", "--json")), map);
@@ -61,6 +63,10 @@ try {
     "--at", "packages/ui/Button.tsx:4", "--json", "--allow-network",
   ], { cwd: project, env: { ...env, OPENAI_MODEL: "mock-model", OPENAI_API_KEY: "mock-key" }, encoding: "utf8" });
   const answer = JSON.parse(response);
+  const skill=JSON.parse(run(process.execPath,path.join(installed,"scripts/govern.mjs"),"plan",".","--task",
+    JSON.stringify({goal:"trace",scope:"packages/ui/Button.tsx",line:4,property:"color"}),"--json"));
+  assert.deepEqual(skill.evidence,answer.trace.evidence);
+  assert.deepEqual(skill.limitations,answer.trace.limitations);
   assert.equal(answer.focus, "theme");
   assert.equal(answer.trace.evidence[0].value, "var(--color-action)");
   assert.equal(answer.trace.evidence[3].value, "#aca5ff");
@@ -78,6 +84,15 @@ try {
   assert.equal(answers[1].observations[0].counts.added, 1);
   assert.equal(await snapshot(project), before);
   assert.deepEqual(await readdir(home), []);
+  const config=path.join(home,".govern-ui","config.json");
+  await mkdir(path.dirname(config));
+  const settings=JSON.stringify({version:1,provider:"openai",endpoint:(await import(path.join(installed,"dist/provider.js"))).endpoint,model:"test",credential:"environment"});
+  await writeFile(config,settings);
+  npm("install","--prefix",prefix,"--omit=dev","--no-audit","--no-fund","--ignore-scripts",path.join(temp,archive));
+  assert.equal(await readFile(config,"utf8"),settings);
+  run(bin,"config","clear");
+  await assert.rejects(readFile(config),{code:"ENOENT"});
+  assert.equal(await snapshot(project),before);
   console.log("Installed package passed help, version, map, changes, mocked ask, legacy parity and zero-write checks.");
 } finally {
   await rm(temp, { recursive: true, force: true });

@@ -3,18 +3,19 @@ import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
-import { connect } from "./connect.js";
+import { connect, clearConfig } from "./connect.js";
 import { CliError } from "./provider.js";
 
 const help = `Govern UI · 本地 UI 治理工具
 
+  govern-ui batch draft 目录 --token-name\n  govern-ui batch identity 目录 | batch preview|verify|apply|resume|rollback|assets|delete 目录 清单.json
   govern-ui map [项目目录] [--scope 路径] [--recon 文件] [--previous 文件] [--json]
   govern-ui changes [项目目录] [--scope 路径] [--base 提交] [--staged] [--json]
   govern-ui chat [--project 目录] [--model 模型ID] [--remember] [--resume]
   模型命令可指定 --provider openai|anthropic|compatible
   govern-ui ask "问题" [--scope 路径] [--base 提交] [--staged] [--spec 文件 --confirmed-spec] [--recon 文件] [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
-  govern-ui --help | --version
+  govern-ui config clear\n  govern-ui --help | --version
 
 map 和 changes 默认使用当前目录，不需要 API Key 或模型连接。
 connect 仅测试 OpenAI 连接与工具调用，可能产生费用。模型可用 OPENAI_MODEL 指定。
@@ -43,6 +44,15 @@ async function ask(label: string, secret = false, signal?: AbortSignal) {
 }
 
 async function main([command, ...args]: string[]) {
+  if (command === "config" && args.length===1 && args[0]==="clear") {
+    await clearConfig();
+    console.log("已清除连接配置。系统密钥、环境变量、项目会话和回退记录保持不变。");
+    return;
+  }
+  if (command === "batch") {
+    const { batchCli } = await import(new URL("../scripts/lib/batch-cli.mjs", import.meta.url).href);
+    return batchCli(args);
+  }
   const interactive = process.stdin.isTTY && process.stderr.isTTY;
   if ((!command && !interactive) || command === "-h" || command === "--help") {
     console.log(help);
@@ -92,7 +102,7 @@ async function main([command, ...args]: string[]) {
     if (command === "chat") {
       if (!prompt) throw new CliError("args");
       const { chat, formatAnswer } = await import("./agent.js");
-      console.error("/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
+      console.error("/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
       await chat({ ...options, ...scope, prompt, remember:values.remember, resume:values.resume }, result => console.log(formatAnswer(result)));
       return;
     }
@@ -115,6 +125,8 @@ main(process.argv.slice(2)).catch(error => {
   const [command, ...args] = process.argv.slice(2);
   if ((command === "connect" || command === "ask") && args.includes("--json")) {
     console.log(JSON.stringify({ status: "error", code: safe.code, message: safe.message }));
+  } else if (command === "batch") {
+    console.error("操作已停止。检查输入、交互授权、浏览器和源码指纹。已写入的批次可用原清单 resume 或 rollback。");
   } else if (command === "map" || command === "changes") {
     console.error("govern-ui: 请检查本地命令参数、项目路径和输入文件。");
   } else console.error("govern-ui: " + safe.message);

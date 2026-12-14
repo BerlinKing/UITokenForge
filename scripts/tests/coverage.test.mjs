@@ -75,3 +75,16 @@ test("exact occurrences skip comments, strings, prefixes, variants and dynamic J
   const dyn='<b className={"bg-a"+x}/>';
   assert.ok(!match(dyn,dyn.indexOf("bg-a"),"bg-a","bg-b"));
 });
+
+test("project checks are individually authorized and stop on failure",async t=>{
+  const {engineering}=await import("../lib/engineering.mjs");
+  const root=await mkdtemp(path.join(tmpdir(),"checks-"));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  await writeFile(path.join(root,"package.json"),JSON.stringify({scripts:{test:"node -v",build:'node -e "process.exit(1)"'}}));
+  const inv=await inventory(root);
+  await assert.rejects(engineering(inv,["other"],()=>{}));
+  const prompts=[];
+  const result=await engineering(inv,["test","build","type-check"],async(_,d)=>prompts.push(d.name));
+  assert.deepEqual(prompts,["test","build"]);
+  assert.deepEqual(result.map(r=>r.status),["passed","failed"]);
+});

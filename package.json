@@ -2,6 +2,7 @@
   "name": "ui-token-forge",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -9,7 +10,7 @@
   "scripts": {
     "test": "node scripts/tests/test-suite.mjs",
     "test:core": "node scripts/tests/run-tests.mjs",
-    "test:browser": "node scripts/tests/framework-browser.mjs",
+    "test:browser": "node scripts/tests/framework-browser.mjs && node scripts/tests/batch-browser.mjs",
     "check": "node scripts/tests/test-suite.mjs --syntax",
     "build": "tsc -p tsconfig.json",
     "prepack": "npm run build",

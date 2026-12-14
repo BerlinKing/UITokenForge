@@ -158,15 +158,43 @@ export async function chat(options: Connection & Scope & { remember?:boolean; re
   const memory = await projectMemory(options.root,auth.url,deps?.home);
   const history: Message[] = options.resume ? await memory.resume() : [];
   let remember = !!options.remember;
+  let scopes = new Set<string>();
+  const decisions = new Map<string,{choice:string;reason:string}>();
+  const clearDecisions = () => { scopes.clear(); decisions.clear(); };
   const flush = async () => { if (remember) await memory.save(history); };
   while (!options.signal?.aborted) {
     const question = (await options.prompt("govern-ui › ", false, options.signal)).trim();
     if (!question || ["/exit", "/quit"].includes(question)) break;
-    if (question === "/reset") { history.length = 0; await flush(); continue; }
-    if (question === "/forget") { history.length = 0; await memory.clear(); remember=false; continue; }
+    if (question === "/reset") { history.length = 0; clearDecisions(); await flush(); continue; }
+    if (question === "/forget") { history.length = 0; clearDecisions(); await memory.clear(); remember=false; continue; }
     if (question === "/history") { options.notice(stripVTControlCharacters(JSON.stringify(history))); continue; }
     if (question === "/undo") { history.splice(-2); await flush(); continue; }
     if (question === "/save") { remember=true; await flush(); continue; }
+    // Keep local review evidence and semantic choices out of provider history.
+    if (question.startsWith("/review ")) {
+      scopes.clear();
+      try {
+        const manifest=JSON.parse(await readFile(question.slice(8).trim(),"utf8"));
+        manifest.decisions={...manifest.decisions,...Object.fromEntries(decisions)};
+        const {batch}=await import(new URL("../scripts/lib/batch.mjs",import.meta.url).href);
+        const preview=await batch("preview",options.root,manifest);
+        for (const card of preview.analysis.cards) scopes.add(card.scope);
+        options.notice(stripVTControlCharacters(JSON.stringify({blocks:preview.blocks,cards:preview.analysis.cards})));
+      } catch { options.notice("无法读取清单或项目"); }
+      continue;
+    }
+    if (question.startsWith("/decide ")) {
+      const match=question.match(/^\/decide ([a-f0-9]{64}) (change|keep|defer) (.+)$/);
+      if (match && scopes.has(match[1]) && match[3].trim()) {
+        decisions.set(match[1],{choice:match[2],reason:match[3]});
+        options.notice("已更新本次语义决定，未授权写入。");
+      } else options.notice("请先 /review 并使用对应的范围、选项和理由。");
+      continue;
+    }
+    if (question==="/decisions") {
+      options.notice(stripVTControlCharacters(JSON.stringify(Object.fromEntries(decisions))));
+      continue;
+    }
     const result = await askAgent({ ...options, question, session, history });
     display(result);
     const topic = result.observations?.map(o => o.tool).join(",") ?? "trace_color";
