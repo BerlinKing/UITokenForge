@@ -27,14 +27,19 @@ Equal values do not necessarily have equal meanings. A missing static reference 
 
 The same core workflow supports both. Team records are maintained through Codex and exported files; UITokenForge does not provide a hosted collaboration service.
 
-## Install
+## Standalone CLI preview
 
-Core scanning requires Git, Codex, and Node.js 20 or newer.
+Run the local tools with Node.js 20+ and Git. From this checkout, run `npm ci`, then `npm start -- map /path/to/frontend` or `npm start -- changes /path/to/frontend`. Both work without Codex or an API key. The optional `connect` command tests OpenAI tool calling. Use `npm start -- ask "Where does the text color come from?" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4` for a read-only, model-assisted trace with your own key. See the [CLI guide](docs/cli.md) for local installation and credential handling.
+
+## Install the Codex Skill
+
+The Skill uses Git, Codex, and Node.js 20 or newer.
 
 For a new installation:
 
 ```bash
 git clone https://github.com/BerlinKing/UITokenForge.git "${CODEX_HOME:-$HOME/.codex}/skills/ui-token-forge"
+npm ci --omit=dev --prefix "${CODEX_HOME:-$HOME/.codex}/skills/ui-token-forge"
 ```
 
 If that directory already exists, compare and preserve your local changes before updating it. Invoke the Skill as `$ui-token-forge` once it is available in your Codex session.

@@ -88,34 +88,8 @@ async function main() {
   }
 
   if (command === "map" || command === "changes") {
-    if (!subcommand || subcommand.startsWith("--")) throw new Error("Expected repository path");
-    const flags = command === "map" ? ["--scope", "--recon", "--previous"] : ["--scope", "--base"];
-    const seen = new Set();
-    for (let i = 2; i < args.length; i++) {
-      const key = args[i];
-      if (seen.has(key)) throw new Error(`Duplicate option: ${key}`);
-      seen.add(key);
-      if (flags.includes(key)) {
-        option(args, key);
-        i++;
-      } else if (key !== "--json" && !(command === "changes" && key === "--staged")) {
-        throw new Error(`Unsupported read-only option: ${key}`);
-      }
-    }
-    const scope = option(args, "--scope") ?? ".";
-    if (command === "map") {
-      const { productMap, formatMap } = await import("./lib/product-map.mjs");
-      const input = flag => seen.has(flag) ? readJson(path.resolve(option(args, flag))) : undefined;
-      const map = await productMap(subcommand, { scope, previous: await input("--previous"), recon: await input("--recon") });
-      if (seen.has("--json")) printJson(map);
-      else process.stdout.write(`${formatMap(map)}\n`);
-    } else {
-      const { checkChanges, formatChanges } = await import("./lib/changes.mjs");
-      const report = await checkChanges(subcommand, { scope, base: option(args, "--base") ?? "HEAD", staged: seen.has("--staged") });
-      if (seen.has("--json")) printJson(report);
-      else process.stdout.write(`${formatChanges(report)}\n`);
-      if (report.status === "blocked") process.exitCode = 2;
-    }
+    const { runLocal } = await import("./lib/local-command.mjs");
+    await runLocal(args);
     return;
   }
 

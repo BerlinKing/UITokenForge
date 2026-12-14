@@ -10,13 +10,39 @@
     "test": "node scripts/tests/test-suite.mjs",
     "test:core": "node scripts/tests/run-tests.mjs",
     "test:browser": "node scripts/tests/framework-browser.mjs",
-    "check": "node scripts/tests/test-suite.mjs --syntax"
+    "check": "node scripts/tests/test-suite.mjs --syntax",
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "pretest": "npm run build",
+    "precheck": "npm run build",
+    "start": "node dist/cli.js",
+    "prestart": "npm run build",
+    "test:package": "node scripts/tests/package-smoke.mjs"
   },
   "devDependencies": {
-    "playwright": "1.64.0",
-    "typescript": "5.9.3"
+    "@types/node": "20.19.39",
+    "playwright": "1.64.0"
   },
   "dependencies": {
-    "postcss": "8.5.34"
-  }
+    "postcss": "8.5.34",
+    "typescript": "5.9.3"
+  },
+  "bin": {
+    "govern-ui": "dist/cli.js"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "1.3.0"
+  },
+  "files": [
+    "dist/*.js",
+    "prompts/*.md",
+    "scripts/*.mjs",
+    "scripts/lib",
+    "assets",
+    "agents",
+    "references",
+    "SKILL.md",
+    "docs/plan.md",
+    "docs/cli.md"
+  ]
 }

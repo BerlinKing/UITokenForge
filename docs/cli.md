@@ -1,0 +1,61 @@
+# Govern UI 本地 CLI · P1
+
+需要 Node.js 20+ 和 npm。变更检查还需要 Git。当前提供本地地图、增量检查、OpenAI 连接测试和单个元素的自然语言颜色溯源。Skill 和旧版脚本仍可独立使用。
+
+## 从源码运行
+
+在工具仓库根目录执行。项目路径可替换成自己的前端目录。
+
+```sh
+npm ci
+npm run build
+node dist/cli.js --help
+node dist/cli.js map scripts/tests/fixtures/agent
+node dist/cli.js changes . --staged --json
+```
+
+## 在临时目录安装本地包
+
+在完成 npm ci 后执行。下列示例适用于 macOS 和 Linux，不修改全局安装，也不需要 npm 发布权限。
+
+```sh
+demo="$(mktemp -d)"
+npm pack --pack-destination "$demo"
+npm install --prefix "$demo" --omit=dev "$demo"/*.tgz
+cli="$demo/node_modules/.bin/govern-ui"
+"$cli" --version
+"$cli" map scripts/tests/fixtures/agent --json
+```
+
+`govern-ui map [目录]` 和 `govern-ui changes [目录]` 默认使用当前目录，不调用模型。参数与输出沿用[只读调查说明](plan.md)。changes 需要 Git 工作树根目录，无有效基准时返回 2。直接使用已安装包时无需全局 TypeScript 或 Codex。
+
+## 测试 OpenAI 连接
+
+在终端运行 `node dist/cli.js connect` 或已安装的 `govern-ui connect`。提供账户可用且支持函数调用的模型 ID，确认发送后输入 API Key。按 Ctrl+C 可取消。未提供命令时，交互终端显示启动引导，非交互环境显示帮助。
+
+- 模型选择顺序为 `--model`、`OPENAI_MODEL`、本地设置、交互输入。凭据按 `OPENAI_API_KEY`、已配置的系统密钥存储、隐藏输入依次读取。不要将 Key 写在命令参数或提交到仓库。
+- 连接只向 `https://api.openai.com/v1/responses` 发送鉴权、模型 ID、固定测试消息和一个无参数函数定义。请求可能产生费用。不会上传项目代码、扫描结果或截图，也不会执行模型返回的工具。成功要求模型按指定名称返回一次空参数调用。协议参见 [OpenAI 函数调用指南](https://developers.openai.com/api/docs/guides/function-calling)。
+- 当前只接受官方端点。配置了其他 `OPENAI_BASE_URL` 或本地配置端点被更改时，拒绝连接。请求超时为 30 秒，不跟随重定向，不自动重试。
+- 默认不保存设置。连接成功后可选择将模型和凭据来源写入 `~/.govern-ui/config.json`。手动输入的 Key 仅在另行选择保存时交给系统密钥存储。存储不可用时只在本次会话使用。删除配置文件不会删除已保存的 Key。需要移除时在系统凭据管理器中删除服务 `govern-ui` 对应的 OpenAI 条目。
+- 非交互模式和 `--json` 不提示输入。仅在已配置模型与凭据且同意这次请求时运行 `govern-ui connect --json --allow-network`。标准输出为 JSON，提示写入标准错误。退出码 0 表示探测通过，1 表示参数、配置、权限或连接失败，130 表示用户取消。
+
+## 使用 ask 追踪颜色
+
+在工具仓库完成编译后，用下面的双主题样例试用。需要具备工具调用能力的模型和个人 Key，连接设置见上节。每次调查可能产生多次模型请求及相应费用。
+
+```sh
+node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4
+```
+
+使用已安装的命令时，也可以在目标项目根目录运行 `govern-ui ask "packages/ui/Button.tsx:4 文字颜色来自哪里？"`。位置要指向原生元素的 JSX 开始标签。含空格的路径请用带引号的 --at。缺少位置或一行无法唯一定位时，交互模式会追问。单独提供 --at 时，这个位置优先。
+
+1. 程序绑定项目和位置。模型只选择 color、background-color 或 border-color，无法指定其他文件或执行命令。只读取目标 JSX/TSX 与直接导入的 CSS，累计限制为 2 MiB，不跟随符号链接。
+2. 授权后发送你的问题、系统指令、工具定义以及后续匿名证据编号和关系。单独指定的位置及读取的源码留在本地。问题中的简单文件行号会被替换，请避免在问题中输入密钥、私有路径及其他敏感内容。
+3. 模型按调用 ID 收到结果并选择证据。终端根据本地追踪结果展示位置、声明、主题候选和限制。示例应显示 .button.primary 优先于 .button，--color-action 有 :root 和 .dark 两个绑定。没有执行浏览器视觉验证。
+4. 每次任务最多请求模型 4 次，授权后限时 60 秒，单次网络请求限时 30 秒。重复调用、未注册工具或参数越权会停止。模型的证据编号无效时回退到本地结果。
+
+指定 --json 时使用非交互模式，需要 --allow-network 及预配置的模型和凭据。governui.ask/1 的 static 表示静态匹配，退出码 0。partial、needs-location 和 unsupported 退出码为 2，分别表示证据不全、需要位置和当前工具不支持该任务。输入、连接或工具调用失败返回 1，用户取消返回 130。只想在本地查已知位置时，可直接使用 [plan trace](plan.md)，无需模型。
+
+## 验证
+
+`npm run check` 和 `npm test` 自动编译 TypeScript。测试使用模拟响应，不需要真实 Key。`npm run test:package` 在临时目录打包、安装生产依赖并验证新旧入口、模拟模型的两轮 ask 和 Git 项目快照，依赖安装可能访问 npm 仓库。依赖已缓存时可加 `npm_config_offline=true`。

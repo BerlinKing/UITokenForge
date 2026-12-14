@@ -13,7 +13,7 @@ function elementAt(source, line) {
     ts.forEachChild(node, visit);
   }
   visit(source);
-  if (matches.length !== 1) return null;
+  if (matches.length !== 1) return undefined;
   const node = matches[0];
   const attributes = node.attributes.properties;
   if (!/^[a-z][\w-]*$/.test(node.tagName.getText()) ||
@@ -39,6 +39,10 @@ export async function traceColor({ scope, line, property }, read) {
   }
   const source = ts.createSourceFile(scope, await read(scope), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const classes = elementAt(source, line);
+  if (classes === undefined) {
+    result.needsLocation = true;
+    return incomplete("该行没有唯一的 JSX 元素，请指定元素所在的文件和起始行");
+  }
   if (!classes || source.parseDiagnostics.length) return incomplete("需要唯一的原生元素和静态 className，动态属性或内联样式需另查");
 
   const candidates = [];

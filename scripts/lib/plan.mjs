@@ -93,7 +93,7 @@ export function resolveBase(root, base) {
   }
 }
 
-export async function planTask(repository, input) {
+export async function planTask(repository, input, { checkRead } = {}) {
   const task = normalize(input);
   const root = await realpath(repository);
   if (!(await stat(root)).isDirectory()) throw new Error("Expected project directory");
@@ -109,6 +109,7 @@ export async function planTask(repository, input) {
   if (goal === "trace") {
     const read = async file => {
       const abs = await inside(root, file);
+      if (checkRead) await checkRead(abs);
       if (!(await stat(abs)).isFile()) throw new Error("Expected regular file");
       return readFile(abs, "utf8");
     };

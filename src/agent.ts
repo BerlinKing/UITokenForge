@@ -1,0 +1,143 @@
+import { readFile } from "node:fs/promises";
+import { stripVTControlCharacters } from "node:util";
+import { authorize, type Connection } from "./connect.js";
+import { CliError, type Message, type Provider } from "./provider.js";
+import { executeTool, parseTarget, summarizeTrace, toolDefinitions, type Trace } from "./tools.js";
+
+type Investigation = Connection & {
+  root: string;
+  question: string;
+  at?: string;
+  timeoutMs?: number;
+};
+type Focus = "source" | "cascade" | "theme";
+type Result = {
+  schema: "governui.ask/1";
+  status: "static" | "partial" | "needs-location" | "unsupported";
+  message: string;
+  trace?: Trace;
+  focus?: Focus;
+  warning?: string;
+};
+const schema = "governui.ask/1";
+const clarify = "请指定唯一的 JSX/TSX 元素位置，例如 packages/ui/Button.tsx:4。";
+const limit = 4;
+
+async function loadInstructions(domain: "trace-color") {
+  const files = ["system", domain];
+  return (await Promise.all(files.map(name =>
+    readFile(new URL(`../prompts/${name}.md`, import.meta.url), "utf8")))).join("\n");
+}
+
+function questionText(question: string) {
+  const text = question.trim();
+  if (!text || text.length > 2000 || /sk-[a-z0-9_-]{8,}|bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:api[_-]?key|password|secret)\s*[:=]/i.test(text) ||
+      (process.env.OPENAI_API_KEY && text.includes(process.env.OPENAI_API_KEY))) throw new CliError("question");
+  return text;
+}
+
+// Models can select a supported explanation. They cannot introduce claims or citations.
+function selectFocus(text: string, trace: Trace): Focus | undefined {
+  let answer;
+  try { answer = JSON.parse(text); } catch { return; }
+  if (!answer || !["source", "cascade", "theme"].includes(answer.focus) || !Array.isArray(answer.evidence)) return;
+  const rows = summarizeTrace(trace).evidence;
+  const ids = new Set(answer.evidence);
+  if (answer.evidence.some((id: unknown) => !Number.isInteger(id) || !rows.some(r => r.id === id))) return;
+  const selected = rows.filter(r => ids.has(r.id));
+  if (rows.length && !selected.some(r => r.role === "winner")) return;
+  if (answer.focus === "cascade" && !selected.some(r => r.role === "overridden")) return;
+  if (answer.focus === "theme" && !selected.some(r => r.role === "binding")) return;
+  return answer.focus;
+}
+
+function complete(trace: Trace, focus?: Focus, warning?: string): Result {
+  const [winner] = trace.evidence;
+  const extra = focus === "cascade" ? " 已按 !important、类选择器数量和声明顺序比较优先级。" :
+    focus === "theme" ? " 变量定义是主题候选，实际取值还需核对继承范围。" : "";
+  return {
+    schema, status: trace.status, focus, warning,
+    message: winner ? trace.conclusion + extra : trace.conclusion,
+    trace,
+  };
+}
+
+async function investigate(options: Investigation, model: string, provider: Provider, signal: AbortSignal,
+  question: string, initial: string): Promise<Result> {
+  const messages: Message[] = [
+    { role: "system", content: await loadInstructions("trace-color") },
+    { role: "user", content: question },
+  ];
+  const ids = new Set<string>();
+  let target = parseTarget(initial);
+  let trace: Trace | undefined;
+  for (let round = 0; round < limit; round++) {
+    signal.throwIfAborted();
+    const reply = await provider.generate({ model, messages: [...messages], tools: toolDefinitions() }, signal);
+    signal.throwIfAborted();
+    if (!reply.calls.length) {
+      if (!trace) {
+        if (reply.text.trim() === "UNSUPPORTED") return { schema, status: "unsupported", message: "当前仅支持追踪文字、背景或边框颜色的来源。" };
+        throw new CliError("tools");
+      }
+      const focus = selectFocus(reply.text, trace);
+      return complete(trace, focus, focus ? undefined : "模型未给出有效证据编号，仅展示本地调查结果。");
+    }
+    const [call] = reply.calls;
+    if (reply.calls.length !== 1 || !/^[\w-]{1,128}$/.test(call.id) || ids.has(call.id)) throw new CliError("denied");
+    if (trace) throw new CliError("budget");
+    ids.add(call.id);
+    options.notice("正在追踪所选元素与直接导入的 CSS…");
+    const result = await executeTool(call.name, call.arguments, options.root, target, signal);
+    signal.throwIfAborted();
+    messages.push(...(reply.reasoning ?? []), call, {
+      role: "result", id: call.id, output: JSON.stringify(summarizeTrace(result)),
+    });
+    if (result.needsLocation) {
+      if (!options.prompt || round >= limit - 2) return { schema, status: "needs-location", message: clarify };
+      const next = await options.prompt(clarify + " ", false, signal);
+      if (!next) throw new CliError("cancelled");
+      target = parseTarget(next);
+      messages.push({ role: "user", content: "I selected a different location locally. Retry the same property." });
+    } else trace = result;
+  }
+  throw new CliError("budget");
+}
+
+export async function askAgent(options: Investigation, deps?: Parameters<typeof authorize>[2]): Promise<Result> {
+  if (options.signal?.aborted) throw new CliError("cancelled");
+  const input = questionText(options.question);
+  const mentions = [...input.matchAll(/[^\s，。？！、"'`<>]+\.[jt]sx:\d+/gi)];
+  const inline = mentions.length === 1 ? mentions[0][0] : undefined;
+  const at = options.at ?? inline ?? await options.prompt?.(clarify + " ", false, options.signal);
+  const question = mentions.reduce((text, [ref]) => text.replace(ref, "[selected element]"), input);
+  if (!at) return { schema, status: "needs-location", message: clarify };
+  parseTarget(at);
+  const { model, provider } = await authorize(options, "trace", deps);
+  const controller = new AbortController();
+  const stop = () => controller.abort(new CliError("cancelled"));
+  if (options.signal?.aborted) stop();
+  options.signal?.addEventListener("abort", stop, { once: true });
+  const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? 60000);
+  try {
+    return await investigate(options, model, provider, controller.signal, question, at);
+  } catch (error) {
+    if (controller.signal.aborted) throw controller.signal.reason;
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", stop);
+  }
+}
+
+export function formatAnswer(result: Result) {
+  const { trace } = result;
+  if (!trace) return result.message;
+  const lines = [
+    `${trace.location} · ${result.status === "static" ? "静态匹配" : "部分证据"}`,
+    result.message,
+    ...trace.evidence.map(e => `${e.file}:${e.line}  ${e.selector}  ${e.prop}: ${e.value}${e.important ? " !important" : ""}（${e.relation}）`),
+    trace.impact, ...trace.limitations, result.warning,
+  ];
+  return stripVTControlCharacters(lines.filter(Boolean).join("\n"));
+}

@@ -1,0 +1,72 @@
+// Install exactly what a CLI user would get, outside the source checkout.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const temp = await mkdtemp(path.join(tmpdir(), "govern-install-"));
+const npm = (...args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args], { cwd: root, encoding: "utf8" });
+const project = path.join(temp, "project");
+
+async function snapshot(directory) {
+  const hash = createHash("sha256");
+  async function walk(dir) {
+    for (const name of (await readdir(dir)).sort()) {
+      const file = path.join(dir, name);
+      const stat = await lstat(file);
+      hash.update(JSON.stringify([file, stat.mode, stat.mtimeMs]));
+      if (stat.isDirectory()) await walk(file);
+      if (stat.isFile()) hash.update(await readFile(file));
+    }
+  }
+  await walk(directory);
+  return hash.digest("hex");
+}
+
+try {
+  const prefix = path.join(temp, "install");
+  const home = path.join(temp, "home");
+  await mkdir(home);
+  await mkdir(prefix);
+  npm("pack", "--silent", "--pack-destination", temp);
+  const archive = (await readdir(temp)).find(f => f.endsWith(".tgz"));
+  assert.ok(archive);
+  npm("install", "--prefix", prefix, "--omit=dev", "--no-audit", "--no-fund", "--ignore-scripts", path.join(temp, archive));
+  const bin = path.join(prefix, "node_modules/.bin/govern-ui");
+  const installed = path.join(prefix, "node_modules/ui-token-forge");
+  for (const rel of ["prompts/system.md", "prompts/trace-color.md", "SKILL.md", "agents/openai.yaml", "docs/plan.md", "assets/artifacts/shell.html", "scripts/govern.mjs"]) {
+    assert.ok((await readFile(path.join(installed, rel))).length);
+  }
+  assert.ok(!(await readdir(path.join(prefix, "node_modules"))).includes("playwright"));
+  await cp(path.join(root, "scripts/tests/fixtures/agent"), project, { recursive: true });
+  const env = { HOME: home, PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter) };
+  const run = (cmd, ...args) => execFileSync(cmd, args, { cwd: project, env, encoding: "utf8" });
+  run("git", "init", "-q");
+  run("git", "add", ".");
+  run("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-qm", "fixture");
+  await writeFile(path.join(project, "apps/desk/new.css"), ".new {color: #123abc;}");
+  const before = await snapshot(project);
+  assert.match(run(bin, "--help"), /Govern UI/);
+  assert.equal(run(bin, "--version").trim(), JSON.parse(await readFile(path.join(root, "package.json"))).version);
+  const map = JSON.parse(run(bin, "map", "--json"));
+  assert.equal(map.summary.pages, 2);
+  assert.deepEqual(JSON.parse(run(process.execPath, path.join(installed, "scripts/govern.mjs"), "map", ".", "--json")), map);
+  assert.equal(JSON.parse(run(bin, "changes", "--json")).added[0].value, "#123abc");
+  const response = execFileSync(process.execPath, [
+    "--import", path.join(root, "scripts/tests/mock-responses.mjs"), bin, "ask", "保存按钮的文字颜色来自哪里？",
+    "--at", "packages/ui/Button.tsx:4", "--json", "--allow-network",
+  ], { cwd: project, env: { ...env, OPENAI_MODEL: "mock-model", OPENAI_API_KEY: "mock-key" }, encoding: "utf8" });
+  const answer = JSON.parse(response);
+  assert.equal(answer.focus, "theme");
+  assert.equal(answer.trace.evidence[0].value, "var(--color-action)");
+  assert.equal(answer.trace.evidence[3].value, "#aca5ff");
+  assert.equal(await snapshot(project), before);
+  assert.deepEqual(await readdir(home), []);
+  console.log("Installed package passed help, version, map, changes, mocked ask, legacy parity and zero-write checks.");
+} finally {
+  await rm(temp, { recursive: true, force: true });
+}
