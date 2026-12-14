@@ -2,10 +2,13 @@ import { readFile } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { authorize, type Connection } from "./connect.js";
 import { CliError, type Message, type Provider } from "./provider.js";
-import { executeTool, parseTarget, summarizeTrace, toolDefinitions, type Trace } from "./tools.js";
+import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js";
 
+import { Task, fingerprint } from "./task.js";
+import { Workspace } from "./workspace.js";
+import { registry, domains } from "./registry.js";
 import { projectMemory } from "./memory.js";
-import { budgetProvider, survey, type Scope, type Observation } from "./survey.js";
+import { budgetProvider, type Scope, type Observation } from "./survey.js";
 
 type Investigation = Connection & Scope & {
   history?: Message[];
@@ -22,15 +25,16 @@ type Result = {
   observations?: Observation[];
   status: "blocked" | "static" | "partial" | "needs-location" | "unsupported";
   message: string;
+  task?: ReturnType<Task["snapshot"]>;
   trace?: Trace;
   focus?: Focus;
   warning?: string;
 };
 const schema = "governui.ask/1";
 const clarify = "请指定唯一的 JSX/TSX 元素位置，例如 packages/ui/Button.tsx:4。";
-const limit = 4;
 
-async function loadInstructions(domain: "trace-color") {
+
+async function loadInstructions(domain: "trace-color" | "runtime") {
   const files = ["system", domain];
   return (await Promise.all(files.map(name =>
     readFile(new URL(`../prompts/${name}.md`, import.meta.url), "utf8")))).join("\n");
@@ -69,46 +73,110 @@ function complete(trace: Trace, focus?: Focus, warning?: string): Result {
   };
 }
 
+
 async function investigate(options: Investigation, model: string, provider: Provider, signal: AbortSignal,
-  question: string, initial: string): Promise<Result> {
-  const messages: Message[] = [
-    { role: "system", content: await loadInstructions("trace-color") },
-    ...(options.history ?? []), { role: "user", content: question },
-  ];
-  const ids = new Set<string>();
-  let target = parseTarget(initial);
-  let trace: Trace | undefined;
-  for (let round = 0; round < limit; round++) {
+  question: string, initial?: string): Promise<Result> {
+  const ws=await Workspace.open(options.root,options.scope,signal);
+  const task=new Task(question,ws.scope);
+  const tools=registry(!!initial);
+  const messages:Message[]=[{role:"system",content:await loadInstructions(initial?"trace-color":"runtime")},
+    ...(options.history??[]),{role:"user",content:question}];
+  let target=initial?parseTarget(initial):undefined;
+  if(target)await ws.resolve(target.scope);
+  const observations:Observation[]=[];
+  let trace: Trace|undefined;
+  const finish=(text="",warning?:string):Result=>{
+    const blocked=observations.some(o=>o.status==="blocked");
+    const partial=warning || observations.some(o=>o.status==="partial");
+    const focus=trace?selectFocus(text,trace):undefined;
+    const answer=trace?complete(trace,focus,warning??(focus?undefined:"模型未给出有效证据编号，仅展示本地调查结果。")):undefined;
+    const status=blocked?"blocked":partial?"partial":answer?.status??(observations.length?"static":"unsupported");
+    const message=observations.map(o=>[o.tool+" · "+o.message,Object.entries(o.counts).map(([k,v])=>k+"="+v).join(" "),
+      ...o.evidence.map(e=>JSON.stringify(e)),o.omitted?"另有 "+o.omitted+" 项未展示":""].filter(Boolean).join("\n")).join("\n");
+    return {schema,...answer,status,observations,task:task.snapshot(status),message:stripVTControlCharacters(
+      [answer?.message,message,answer?undefined:warning].filter(Boolean).join("\n")||"当前工具不支持该请求。")};
+  };
+  const need=(reason:string):Result=>({schema,status:"needs-location",message:reason,observations,task:task.snapshot("clarify")});
+  for(let round=0;round<=task.limit;round++){
     signal.throwIfAborted();
-    const reply = await provider.generate({ model, messages: [...messages], tools: toolDefinitions() }, signal);
-    signal.throwIfAborted();
-    if (!reply.calls.length) {
-      if (!trace) {
-        if (reply.text.trim() === "UNSUPPORTED") return { schema, status: "unsupported", message: "当前仅支持追踪文字、背景或边框颜色的来源。" };
-        throw new CliError("tools");
-      }
-      const focus = selectFocus(reply.text, trace);
-      return complete(trace, focus, focus ? undefined : "模型未给出有效证据编号，仅展示本地调查结果。");
+    let reply;
+    try {reply=await provider.generate({model,messages:[...messages],tools:tools.definitions()},signal);}
+    catch(e){
+      if((observations.length||trace)&&e instanceof CliError&&!signal.aborted)return finish("",e.message);
+      throw e;
     }
-    const [call] = reply.calls;
-    if (reply.calls.length !== 1 || !/^[\w-]{1,128}$/.test(call.id) || ids.has(call.id)) throw new CliError("denied");
-    if (trace) throw new CliError("budget");
-    ids.add(call.id);
-    options.notice("正在追踪所选元素与直接导入的 CSS…");
-    const result = await executeTool(call.name, call.arguments, options.root, target, signal);
     signal.throwIfAborted();
-    messages.push(...(reply.reasoning ?? []), call, {
-      role: "result", id: call.id, output: JSON.stringify(summarizeTrace(result)),
-    });
-    if (result.needsLocation) {
-      if (!options.prompt || round >= limit - 2) return { schema, status: "needs-location", message: clarify };
-      const next = await options.prompt(clarify + " ", false, signal);
-      if (!next) throw new CliError("cancelled");
-      target = parseTarget(next);
-      messages.push({ role: "user", content: "I selected a different location locally. Retry the same property." });
-    } else trace = result;
+    if(!reply.calls.length){
+      if(!trace&&!observations.length&&reply.text.trim()!=="UNSUPPORTED")throw new CliError("tools");
+      return finish(reply.text);
+    }
+    if(reply.calls.length!==1)throw new CliError("denied");
+    const call=reply.calls[0];
+    task.begin(call);
+    const args=tools.parse(call);
+    const name=call.name;
+    options.notice("正在执行 "+name+"…");
+    let result:Observation|undefined;
+    let summary:Record<string,unknown>={};
+    if(name==="trace_color"){
+      if(trace&&initial)throw new CliError("budget");
+      if(!target)return need("尚未选中元素。请指明按钮文案或位置。");
+      const next=await executeTool(name,call.arguments,ws.root,target,signal,ws.scope);
+      summary=summarizeTrace(next);
+      if(next.needsLocation){
+        if(!options.prompt)return need(clarify);
+        const choice=await options.prompt(clarify+" ",false,signal);
+        if(!choice)throw new CliError("cancelled");
+        target=parseTarget(choice);
+        await ws.resolve(target.scope);
+        summary={selected:true,retry:true};
+      }else trace=next;
+    }else if(Object.hasOwn(domains,name)){
+      const {investigate:domain}=await import(new URL("../scripts/lib/investigate.mjs",import.meta.url).href);
+      try {
+        if (ws.scope!=="." && ["changes","sweep","recon"].includes(name)) throw new CliError("denied");
+        const scoped = ws.scope!==".";
+        result=await domain(scoped?await ws.resolve(ws.scope):ws.root,name,scoped?{scope:"."}:options) as Observation;
+      }
+      catch {signal.throwIfAborted();result={tool:name,status:"blocked",message:"请核对项目、范围与输入",evidence:[],counts:{},omitted:0};}
+    }else if(name==="git_status"){
+      const files=await ws.gitStatus();
+      result={tool:name,status:"static",message:"工作树状态",counts:{files:files.length},evidence:files.slice(0,50),omitted:Math.max(0,files.length-50)};
+    }else if(name==="select"){
+      target=await ws.target(String(args.handle));
+      summary={selected:true};
+    }else{
+      if(!["files","search","references","locate","read"].includes(name))throw new CliError("denied");
+      const {hits,more,skipped}=name==="read"?await ws.lines(String(args.handle),Number(args.page)):
+        await ws.search(String(args.query),Number(args.page),name as "files"|"search"|"references"|"locate");
+      result={tool:name,status:more||skipped||!hits.length?"partial":"static",message:"本地源码候选",counts:{matches:hits.length,skipped},evidence:hits,omitted:more?1:0};
+      summary={hits:hits.map(({handle,role})=>({handle,role})),more};
+      if(name==="locate"){
+        target=undefined;
+        if(hits.length===1&&!more&&!skipped) target=await ws.target(hits[0].handle);
+        else if(hits.length){
+          const choices=hits.map(h=>h.file+":"+h.line);
+          const reason="有多个候选或扫描不完整，请选择目标 "+choices.join("、");
+          if(!options.prompt){observations.push(result);return need(reason);}
+          const picked=await options.prompt(reason+" ",false,signal);
+          if(!choices.includes(picked))return need(reason);
+          target=parseTarget(picked);
+        }
+        summary.selected=!!target;
+      }
+    }
+    signal.throwIfAborted();
+    const local=result??trace??summary;
+    const evidence=task.record(call,args,fingerprint(local),result?.status??trace?.status??"static",local);
+    if(!evidence)return finish("","重复调查无新进展，已停止。");
+    if(result){
+      observations.push(result);
+      summary={...summary,counts:result.counts,status:result.status};
+      if(result.status==="blocked")return finish();
+    }
+    messages.push(...(reply.reasoning??[]),call,{role:"result",id:call.id,output:JSON.stringify({...summary,receipt:evidence})});
   }
-  throw new CliError("budget");
+  return finish("","已达到任务预算。");
 }
 
 export async function askAgent(options: Investigation, deps?: Parameters<typeof authorize>[2]): Promise<Result> {
@@ -116,10 +184,10 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   const input = questionText(options.question);
   const mentions = [...input.matchAll(/[^\s，。？！、"'`<>]+\.[jt]sx:\d+/gi)];
   const inline = mentions.length === 1 ? mentions[0][0] : undefined;
-  const local = options.at || mentions.length || /按钮.*色|文字颜色|边框色|背景色|button.*colou?r/i.test(input);
-  const at = options.at ?? inline ?? (local ? await options.prompt?.(clarify + " ", false, options.signal) : undefined);
+  const at = options.at ?? inline;
+  if (!at && mentions.length>1) return {schema,status:"needs-location",message:clarify};
   const question = mentions.reduce((text, [ref]) => text.replace(ref, "[selected element]"), input);
-  if (local && !at) return { schema, status: "needs-location", message: clarify };
+
   if (at) parseTarget(at);
   const { model, provider } = options.session ?? await authorize(options, "trace", deps);
   const controller = new AbortController();
@@ -129,8 +197,7 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? 60000);
   try {
     const meter=budgetProvider(provider,16000,!options.session);
-    const result = !at ? await survey(options,model,meter,controller.signal,question)
-      : await investigate(options,model,meter,controller.signal,question,at);
+    const result = await investigate(options,model,meter,controller.signal,question,at);
     return {...result,usage:meter.usage};
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
@@ -217,7 +284,7 @@ ${help}`);
     }
     display(result);
     if (result.status === "unsupported" || result.status === "needs-location") continue;
-    const topic = result.observations?.map(o => o.tool).join(",") ?? "trace_color";
+    const topic = result.observations?.map(o => o.tool).join(",") || "trace_color";
     history.push({ role: "user", content: question.replace(/\S+\.[jt]sx:\d+/gi, "[selected element]") },
       { role: "assistant", content: topic + " " + result.status });
     if (history.length > 6) history.splice(0, 2);

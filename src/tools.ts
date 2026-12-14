@@ -20,7 +20,7 @@ type Tool = {
   writes: false;
   output: string;
   failure: string;
-  execute(root: string, target: Target, raw: string, signal: AbortSignal): Promise<Trace>;
+  execute(root: string, target: Target, raw: string, signal: AbortSignal, scope:string): Promise<Trace>;
 };
 
 export function parseTarget(input: string): Target {
@@ -54,7 +54,7 @@ const trace: Tool = {
   writes: false,
   output: "governui.plan/1 trace evidence",
   failure: "Reject an invalid target or property. Report incomplete CSS coverage as partial.",
-  async execute(root, target, raw, signal) {
+  async execute(root, target, raw, signal, scope) {
     const property = parseProperty(raw);
     const { planTask } = await import(new URL("../scripts/lib/plan.mjs", import.meta.url).href);
     const base = await realpath(root);
@@ -62,6 +62,7 @@ const trace: Tool = {
     const checkRead = async (file: string) => {
       signal.throwIfAborted();
       const relative = path.relative(base, file);
+      if(scope!=="." && relative!==scope && !relative.startsWith(scope+path.sep)) throw new CliError("location");
       bytes += (await stat(file)).size;
       if (bytes > 2 * 1024 * 1024 || await realpath(file) !== file ||
           relative.split(path.sep).some(part => part.startsWith(".") || part === "node_modules")) {
@@ -86,11 +87,11 @@ export function toolDefinitions() {
   return [...registry.values()].map(tool => structuredClone(tool.definition));
 }
 
-export async function executeTool(name: string, args: string, root: string, target: Target, signal: AbortSignal) {
+export async function executeTool(name: string, args: string, root: string, target: Target, signal: AbortSignal, scope=".") {
   const tool = registry.get(name);
   if (!tool || tool.writes || args.length > 256) throw new CliError("denied");
   signal.throwIfAborted();
-  return tool.execute(root, target, args, signal);
+  return tool.execute(root, target, args, signal, scope);
 }
 
 // An allowlist keeps filenames, CSS source, selectors and arbitrary values on the device.

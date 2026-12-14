@@ -34,3 +34,42 @@ test("R13 plan revisions cannot import authority, fabricate results or reuse IDs
   assert.equal(Task.readOnly({...snapshot,approved:true}).readOnly,true);
   assert.throws(()=>Task.readOnly({schema:"unknown"}));
 });
+
+import { askAgent } from "../../dist/agent.js";
+import { replay } from "../../dist/provider.js";
+import { Workspace } from "../../dist/workspace.js";
+import { cp, mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
+import path from "node:path";
+import {tmpdir} from "node:os";
+const call=(name,args={},id=name)=>({text:"",calls:[{role:"call",name,id,arguments:JSON.stringify(args)}]});
+const end=(text="DONE")=>({text,calls:[]});
+const run=(replies,options={})=>askAgent({root,question:"保存按钮的文字颜色来自哪里？",notice(){},
+  session:{model:"test",provider:replay(replies)},...options});
+const locate=call("locate",{query:"保存",page:0});
+const color=call("trace_color",{property:"color"});
+test("AC23 locates from label, traces theme without path and records tool IDs",async()=>{
+  const r=await run([locate,color,end('{"focus":"theme","evidence":[1,3,4]}')]);
+  assert.equal(r.trace.location,"packages/ui/Button.tsx:4");
+  assert.equal(r.focus,"theme");
+  assert.deepEqual(r.task.steps.map(s=>s.id),["locate","trace_color"]);
+});
+test("R15 R16 scope, stale handles, symlinks, redaction, duplicate labels and paging",async t=>{
+  const dir=await mkdtemp(path.join(tmpdir(),"read-"));
+  t.after(()=>rm(dir,{force:true,recursive:true}));
+  await cp(root,dir,{recursive:true});
+  await writeFile(path.join(dir,"secrets.ts"),"const save=1");
+  await symlink(path.join(dir,"packages/ui"),path.join(dir,"alias"));
+  await writeFile(path.join(dir,"other.tsx"),"<button>Save</button>");
+  assert.equal((await run([locate],{root:dir})).status,"needs-location");
+  const w=await Workspace.open(dir,"packages/ui",new AbortController().signal);
+  await assert.rejects(w.resolve("other.tsx"));
+  const x=await w.search("Save",0,"locate");
+  assert.equal(x.hits.length,1);
+  const id=x.hits[0].handle;
+  await assert.rejects((await Workspace.open(dir,".",w.signal)).lookup(id));
+  await writeFile(path.join(dir,x.hits[0].file),"changed");
+  await assert.rejects(w.lookup(id),{code:"stale"});
+  await assert.rejects(run([call("files",{query:"",page:-1})]),{code:"denied"});
+  await assert.rejects(run([call("map",{write:true})]),{code:"denied"});
+  await assert.rejects(run([call("read",{handle:"../a",page:0})]),{code:"denied"});
+});

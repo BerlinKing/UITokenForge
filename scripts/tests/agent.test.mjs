@@ -63,7 +63,7 @@ test("R04 AC17 denies unsupported tools, excessive calls and parameters", async 
 });
 
 test("R04 confines reads to the selected element and project CSS, never follows external links", async t => {
-  const { deps, home, requests } = await setup(t, [invoke(), invoke(), { text: '{"focus":"source","evidence":[]}', calls: [] }]);
+  const { deps, home, requests } = await setup(t, [invoke(), { text: '{"focus":"source","evidence":[]}', calls: [] }]);
   const root = path.join(home, "repo");
   await cp(fixture, root, { recursive: true });
   for (const at of ["../outside.tsx:1", "/tmp/a.tsx:1", "file.tsx:0"]) {
@@ -72,6 +72,7 @@ test("R04 confines reads to the selected element and project CSS, never follows 
   assert.equal(requests.length, 0);
   await symlink(path.join(fixture, "packages/ui/Button.tsx"), path.join(root, "escape.tsx"));
   await assert.rejects(askAgent({ ...options, root, at: "escape.tsx:4" }, deps), { code: "location" });
+  assert.equal(requests.length, 0);
   await writeFile(path.join(root, "test.tsx"), 'import "./escape.css"; export const B=()=><button className="button" />');
   await symlink(path.join(fixture, "packages/ui/button.css"), path.join(root, "escape.css"));
   const result = await askAgent({ ...options, root, at: "test.tsx:1" }, deps);
@@ -81,10 +82,8 @@ test("R04 confines reads to the selected element and project CSS, never follows 
 
 test("R05 clarifies missing or ambiguous locations and limits repeated calls", async t => {
   const { deps, requests } = await setup(t, [invoke(), invoke({ id: "def" }), finish]);
-  assert.equal((await askAgent({ ...options, at: undefined }, deps)).status, "needs-location");
-  assert.equal(requests.length, 0);
-  const inputs = ["packages/ui/Button.tsx:1", at];
-  const result = await askAgent({ ...options, at: undefined, prompt: async () => inputs.shift() }, deps);
+  const inputs = [at];
+  const result = await askAgent({ ...options, at: "packages/ui/Button.tsx:1", prompt: async () => inputs.shift() }, deps);
   assert.equal(result.status, "static");
   assert.equal(requests.length, 3);
   const repeated = await setup(t, [invoke(), invoke({ id: "next" })]);
