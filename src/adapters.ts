@@ -17,7 +17,11 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
           { role:"tool", tool_call_id:m.id, content:m.output });
         else messages.push(m);
       }
+      // Flash tool turns use the non-thinking protocol tested with the public fixture.
+      const flash = kind === "compatible" && endpoint === "https://api.deepseek.com/chat/completions"
+        && req.model === "deepseek-flash";
       const request = {
+        ...(flash ? { thinking: { type: "disabled" } } : {}),
         model: req.model, messages, max_tokens: 1024, system: system.length ? system.join("\n") : undefined,
         tools:req.tools.map(t => claude ? {name:t.name, description:t.description, input_schema:t.parameters} : {type:"function",function:t}),
         tool_choice: claude ? {type:req.forceTool ? "tool" : "auto", name:req.forceTool, disable_parallel_tool_use:true} :

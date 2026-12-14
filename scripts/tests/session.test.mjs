@@ -63,3 +63,20 @@ test("provider costs use explicit prices only with complete token counts",async 
   assert.ok(meter.usage.estimated>0);
   assert.equal(meter.usage.usdEstimate,null);
 });
+
+test("only official DeepSeek Flash compatible requests disable thinking", async () => {
+  const endpoint = "https://api.deepseek.com/chat/completions";
+  for (const [url, model, expected] of [
+    [endpoint, "deepseek-flash", true],
+    [endpoint, "other", false],
+    ["https://example.invalid/chat/completions", "deepseek-flash", false],
+  ]) {
+    let body;
+    const client = alternative("compatible", url, "mock", async (_, options) => {
+      body = JSON.parse(options.body);
+      return Response.json({ choices: [{ message: { content: "DONE" } }] });
+    });
+    await client.generate({ model, messages: [], tools: [] });
+    assert.deepEqual(body.thinking, expected ? { type: "disabled" } : undefined);
+  }
+});

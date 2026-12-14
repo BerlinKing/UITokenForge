@@ -120,3 +120,14 @@ govern-ui batch verify /path/to/project /outside/project/batch.json
 `batch assets` 使用清单的 asset 字段调查 Token 或项目相对路径。`batch delete` 当前只对无脚本静态站点中无引用的内部 `src/icons/*.svg` 开放。要求完整覆盖、独立试删、前后实景一致及再次确认。静态试删临时服务器只监听回环地址，可用 GOVERN_UI_STATIC_PORT 固定端口。备份在用户目录下的 `.govern-icon-*`，复验失败时尝试恢复且不会覆盖新文件。需要构建的应用、共享导出、动态路径和其他资产仅提供调查结论。
 
 `govern-ui config clear` 只清除本机连接配置。删除已保存的会话使用 /forget。系统凭据和回退记录要分别管理，保留仍需要恢复的批次。
+
+## DeepSeek Flash
+
+使用已配置的 GOVERN_UI_COMPAT_KEY，或在交互提示中隐藏输入。下列命令在工具目录内执行。官方端点的 deepseek-flash 会关闭思考模式以支持当前多轮工具协议。其他模型与端点的请求不附带该设置。
+
+```sh
+export GOVERN_UI_COMPAT_URL=https://api.deepseek.com
+export GOVERN_UI_COMPAT_KEY_ENDPOINT=https://api.deepseek.com/chat/completions
+export GOVERN_UI_COMPAT_MODEL=deepseek-flash
+node dist/cli.js chat --provider compatible --project scripts/tests/fixtures/agent
+```
