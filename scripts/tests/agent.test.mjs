@@ -137,3 +137,45 @@ test("R05 extracts one inline location without sending it, asks on conflicting l
   assert.equal(ambiguous.status, "needs-location");
   assert.equal(requests.length, 2);
 });
+
+const route = name => invoke({name, id:name+"1", arguments:"{}"});
+const done = {calls:[], text:"DONE"};
+test("P2 scoped tools stay read-only and reject absent approval or recon scope", async t => {
+  const { deps, requests, home } = await setup(t,[route("map"),route("init"),done,route("sweep"),route("recon"),route("sweep"),done,route("recon"),done]);
+  const root = path.join(home,"repo");
+  await cp(fixture,root,{recursive:true});
+  const query = extra => askAgent({...options,at:undefined,root,question:"调查项目",...extra},deps);
+  const result = await query({});
+  assert.equal(result.observations.length,2);
+  assert.equal(result.observations[0].counts.pages,2);
+  assert.equal(result.observations[1].counts.tokens,4);
+  assert.doesNotMatch(JSON.stringify(requests), /Button.tsx|packages\/ui|--color-action/);
+  assert.equal((await query({})).status,"blocked");
+  assert.equal((await query({})).status,"blocked");
+  const { discoverProject } = await import("../lib/sweep/init.mjs");
+  const {spec} = await discoverProject(root);
+  await writeFile(path.join(root,"spec.json"),JSON.stringify(spec));
+  await writeFile(path.join(root,"scope.json"),JSON.stringify({schemaVersion:1,id:"test",nodes:[{id:"a"}],elements:[{
+    id:"button",nodeId:"a",file:"packages/ui/Button.tsx",locator:{tag:"button"},
+    opening:{steps:["open"],evidence:[{file:"packages/ui/Button.tsx",contains:"<button"}]}
+  }]}));
+  const files = await readdir(root,{recursive:true});
+  assert.equal((await query({spec:"spec.json",confirmed:true})).status,"static");
+  assert.equal((await query({recon:"scope.json"})).observations[0].counts.elements,1);
+  assert.deepEqual(await readdir(root,{recursive:true}),files);
+});
+
+test("P2 chat remembers previous topic, retries a service failure once and stops on repeated tools", async t => {
+  const { chat } = await import("../../dist/agent.js");
+  const { CliError } = await import("../../dist/provider.js");
+  const { deps, requests } = await setup(t,[invoke(),finish,new CliError("service"),route("changes"),route("init"),invoke({name:"init",arguments:"{}",id:"again"})]);
+  const questions=[at+" "+question,"这次改动呢？","项目规范","/exit"];
+  const answers=[];
+  await chat({...options, at:undefined, prompt:async()=>questions.shift()},r=>answers.push(r),deps);
+  assert.equal(answers[0].status,"static");
+  assert.equal(answers[1].observations[0].tool,"changes");
+  assert.match(JSON.stringify(requests[2].messages),/trace_color static/);
+  assert.doesNotMatch(JSON.stringify(requests),/Button.tsx/);
+  assert.equal(answers[2].status,"partial");
+  assert.match(answers[2].message,/重复调查/);
+});

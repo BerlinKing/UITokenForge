@@ -1,4 +1,4 @@
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import ts from "typescript";
 
@@ -246,7 +246,9 @@ async function resolveRelativeImport(baseDir, specifier) {
 
 async function parseSingleTailwindFile(filePath, visited, buckets, parsedFiles) {
   const abs = path.resolve(filePath);
+  if (buckets.root && !abs.startsWith(buckets.root + path.sep)) throw new Error("Config outside project");
   if (visited.has(abs) || !(await exists(abs))) return;
+  if (buckets.root && await realpath(abs) !== abs) throw new Error("Config symlink refused");
   visited.add(abs);
   parsedFiles.push(abs);
 
@@ -309,8 +311,9 @@ async function parseSingleTailwindFile(filePath, visited, buckets, parsedFiles) 
   }
 }
 
-export async function loadTailwindConfigKeys(repoRoot, candidateRelPaths = [], extraAllowedKeys = []) {
+export async function loadTailwindConfigKeys(repoRoot, candidateRelPaths = [], extraAllowedKeys = [], confined = false) {
   const buckets = {
+    root: confined ? await realpath(repoRoot) : null,
     keys: new Set(extraAllowedKeys),
     varBindings: new Map(),
     scopedKeys: new Map([["global", new Set(extraAllowedKeys)]]),

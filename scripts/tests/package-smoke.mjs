@@ -64,6 +64,18 @@ try {
   assert.equal(answer.focus, "theme");
   assert.equal(answer.trace.evidence[0].value, "var(--color-action)");
   assert.equal(answer.trace.evidence[3].value, "#aca5ff");
+  const { chat } = await import(path.join(installed, "dist/agent.js"));
+  const { replay } = await import(path.join(installed, "dist/provider.js"));
+  const questions = ["packages/ui/Button.tsx:4 保存按钮文字颜色？", "这次改动有什么影响？", "/exit"];
+  const invoke = (name, args) => ({ text:"", calls:[{role:"call", id:name, name, arguments:JSON.stringify(args)}] });
+  const answers = [];
+  await chat({ root: project, model: "mock", allowNetwork:true, notice() {}, prompt:async()=>questions.shift() },
+    r=>answers.push(r), {home, env:{OPENAI_API_KEY:"mock-key"}, provider:()=>replay([
+      invoke("trace_color",{property:"color"}),{calls:[],text:'{"focus":"source","evidence":[1]}'},
+      invoke("changes",{}),{calls:[],text:"DONE"}
+    ])});
+  assert.equal(answers[0].trace.evidence[0].value, "var(--color-action)");
+  assert.equal(answers[1].observations[0].counts.added, 1);
   assert.equal(await snapshot(project), before);
   assert.deepEqual(await readdir(home), []);
   console.log("Installed package passed help, version, map, changes, mocked ask, legacy parity and zero-write checks.");

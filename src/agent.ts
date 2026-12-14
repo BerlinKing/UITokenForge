@@ -4,7 +4,11 @@ import { authorize, type Connection } from "./connect.js";
 import { CliError, type Message, type Provider } from "./provider.js";
 import { executeTool, parseTarget, summarizeTrace, toolDefinitions, type Trace } from "./tools.js";
 
-type Investigation = Connection & {
+import { budgetProvider, survey, type Scope, type Observation } from "./survey.js";
+
+type Investigation = Connection & Scope & {
+  history?: Message[];
+  session?: { model: string; provider: Provider };
   root: string;
   question: string;
   at?: string;
@@ -13,7 +17,8 @@ type Investigation = Connection & {
 type Focus = "source" | "cascade" | "theme";
 type Result = {
   schema: "governui.ask/1";
-  status: "static" | "partial" | "needs-location" | "unsupported";
+  observations?: Observation[];
+  status: "blocked" | "static" | "partial" | "needs-location" | "unsupported";
   message: string;
   trace?: Trace;
   focus?: Focus;
@@ -66,7 +71,7 @@ async function investigate(options: Investigation, model: string, provider: Prov
   question: string, initial: string): Promise<Result> {
   const messages: Message[] = [
     { role: "system", content: await loadInstructions("trace-color") },
-    { role: "user", content: question },
+    ...(options.history ?? []), { role: "user", content: question },
   ];
   const ids = new Set<string>();
   let target = parseTarget(initial);
@@ -109,18 +114,21 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   const input = questionText(options.question);
   const mentions = [...input.matchAll(/[^\s，。？！、"'`<>]+\.[jt]sx:\d+/gi)];
   const inline = mentions.length === 1 ? mentions[0][0] : undefined;
-  const at = options.at ?? inline ?? await options.prompt?.(clarify + " ", false, options.signal);
+  const local = options.at || mentions.length || /按钮.*色|文字颜色|边框色|背景色|button.*colou?r/i.test(input);
+  const at = options.at ?? inline ?? (local ? await options.prompt?.(clarify + " ", false, options.signal) : undefined);
   const question = mentions.reduce((text, [ref]) => text.replace(ref, "[selected element]"), input);
-  if (!at) return { schema, status: "needs-location", message: clarify };
-  parseTarget(at);
-  const { model, provider } = await authorize(options, "trace", deps);
+  if (local && !at) return { schema, status: "needs-location", message: clarify };
+  if (at) parseTarget(at);
+  const { model, provider } = options.session ?? await authorize(options, "trace", deps);
   const controller = new AbortController();
   const stop = () => controller.abort(new CliError("cancelled"));
   if (options.signal?.aborted) stop();
   options.signal?.addEventListener("abort", stop, { once: true });
   const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? 60000);
   try {
-    return await investigate(options, model, provider, controller.signal, question, at);
+    const limited = options.session ? provider : budgetProvider(provider);
+    if (!at) return await survey(options, model, limited, controller.signal, question);
+    return await investigate(options, model, limited, controller.signal, question, at);
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
     throw error;
@@ -140,4 +148,22 @@ export function formatAnswer(result: Result) {
     trace.impact, ...trace.limitations, result.warning,
   ];
   return stripVTControlCharacters(lines.filter(Boolean).join("\n"));
+}
+
+export async function chat(options: Connection & Scope & { prompt: NonNullable<Connection["prompt"]> },
+  display: (result: Result) => void, deps?: Parameters<typeof authorize>[2]) {
+  const auth = await authorize(options, "trace", deps);
+  const session = { model: auth.model, provider: budgetProvider(auth.provider, 48000) };
+  const history: Message[] = [];
+  while (!options.signal?.aborted) {
+    const question = (await options.prompt("govern-ui › ", false, options.signal)).trim();
+    if (!question || ["/exit", "/quit"].includes(question)) break;
+    if (question === "/reset") { history.length = 0; continue; }
+    const result = await askAgent({ ...options, question, session, history });
+    display(result);
+    const topic = result.observations?.map(o => o.tool).join(",") ?? "trace_color";
+    history.push({ role: "user", content: question.replace(/\S+\.[jt]sx:\d+/gi, "[selected element]") },
+      { role: "assistant", content: topic + " " + result.status });
+    if (history.length > 6) history.splice(0, 2);
+  }
 }

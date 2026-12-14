@@ -59,3 +59,9 @@ node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scri
 ## 验证
 
 `npm run check` 和 `npm test` 自动编译 TypeScript。测试使用模拟响应，不需要真实 Key。`npm run test:package` 在临时目录打包、安装生产依赖并验证新旧入口、模拟模型的两轮 ask 和 Git 项目快照，依赖安装可能访问 npm 仓库。依赖已缓存时可加 `npm_config_offline=true`。
+
+## 只读调查与连续提问
+
+使用 `govern-ui chat --project <目录>` 开始会话，输入 /reset 清空上下文或 /exit 退出。模型仅获得最近三轮问题与工具状态，仍需避免在问题中输入私有信息。一次性查询可用 `govern-ui ask "检查本次改动" --project <目录> --json --allow-network`。授权覆盖当前调查或当前对话。无进展时停止，模型服务错误最多重试一次。单次问题预算为 16000 个 Token，会话为 48000 个，按每次响应后的实际用量或估算值检查，不能作为硬性金额上限。
+
+宿主固定 --scope、--base、--staged、--recon 和 --spec 等参数。项目发现、地图、Git 增量、元素调查及 Sweep 仅向模型回传计数。recon 需要相对项目路径的元素范围文件，Sweep 需要 --spec 和 --confirmed-spec 表明本轮使用已核验的规范。缺少输入时返回 blocked。原始证据仅在本地展示，每个调查最多展示 50 条。指定 --at 时仅开放颜色追踪。

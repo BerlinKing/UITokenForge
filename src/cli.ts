@@ -10,14 +10,15 @@ const help = `Govern UI · 本地 UI 治理工具
 
   govern-ui map [项目目录] [--scope 路径] [--recon 文件] [--previous 文件] [--json]
   govern-ui changes [项目目录] [--scope 路径] [--base 提交] [--staged] [--json]
-  govern-ui ask "颜色问题" [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
+  govern-ui chat [--project 目录] [--model 模型ID]
+  govern-ui ask "问题" [--scope 路径] [--base 提交] [--staged] [--spec 文件 --confirmed-spec] [--recon 文件] [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
   govern-ui --help | --version
 
 map 和 changes 默认使用当前目录，不需要 API Key 或模型连接。
 connect 仅测试 OpenAI 连接与工具调用，可能产生费用。模型可用 OPENAI_MODEL 指定。
 从 OPENAI_API_KEY、已保存的系统凭据或隐藏输入读取 Key。非交互模式需 --allow-network。
-ask 只读追踪指定元素的文字、背景或边框颜色。问题和匿名证据关系将发送给模型。`;
+ask 支持项目调查、变更检查和指定元素的颜色追踪。问题和匿名证据关系将发送给模型。`;
 
 async function ask(label: string, secret = false, signal?: AbortSignal) {
   signal?.throwIfAborted();
@@ -57,18 +58,24 @@ async function main([command, ...args]: string[]) {
     await runLocal([command, root, ...args]);
     return;
   }
-  if (command && command !== "connect" && command !== "ask") throw new CliError("args");
+  if (command && command !== "connect" && command !== "ask" && command !== "chat") throw new CliError("args");
   const question = command === "ask" ? args.shift() : undefined;
   if (command === "ask" && (!question || question.startsWith("-"))) throw new CliError("question");
   const { values } = parseArgs({ args, options: {
+    scope: { type: "string" }, base: { type: "string" }, staged: { type: "boolean" },
+    spec: { type: "string" }, "confirmed-spec": { type: "boolean" }, recon: { type: "string" },
     at: { type: "string" }, project: { type: "string" },
     model: { type: "string" }, "allow-network": { type: "boolean" }, json: { type: "boolean" },
   } });
-  if (command !== "ask" && (values.at !== undefined || values.project !== undefined)) throw new CliError("args");
+  if (command !== "ask" && values.at !== undefined) throw new CliError("args");
+  if (command === "connect" && Object.keys(values).some(k => !["model","json","allow-network"].includes(k))) throw new CliError("args");
   const prompt = interactive && !values.json ? ask : undefined;
   if (!command) {
     console.error(`Govern UI · ${process.cwd()}\n本地调查可使用 govern-ui map 或 govern-ui changes。颜色溯源可使用 govern-ui ask "文字颜色来自哪里？"。`);
-    if (!/^y(es)?$/i.test(await ask("配置并测试 OpenAI 连接？ [y/N] "))) return;
+    const choice = await ask("输入 chat 开始对话，connect 测试连接，回车退出 ");
+    if (!choice) return;
+    if (choice !== "chat" && choice !== "connect") throw new CliError("args");
+    command = choice;
   }
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -78,9 +85,18 @@ async function main([command, ...args]: string[]) {
       model: values.model, allowNetwork: values["allow-network"], prompt,
       signal: controller.signal, notice: (message: string) => console.error(message),
     };
+    const scope = { root: values.project ?? ".", scope: values.scope, base: values.base, staged: values.staged,
+      spec: values.spec, confirmed: values["confirmed-spec"], recon: values.recon };
+    if (command === "chat") {
+      if (!prompt) throw new CliError("args");
+      const { chat, formatAnswer } = await import("./agent.js");
+      console.error("输入 /exit 结束，/reset 清除本次上下文。");
+      await chat({ ...options, ...scope, prompt }, result => console.log(formatAnswer(result)));
+      return;
+    }
     if (command === "ask" && question) {
       const { askAgent, formatAnswer } = await import("./agent.js");
-      const result = await askAgent({ ...options, root: values.project ?? ".", question, at: values.at });
+      const result = await askAgent({ ...options, ...scope, question, at: values.at });
       console.log(values.json ? JSON.stringify(result) : formatAnswer(result));
       if (result.status !== "static") process.exitCode = 2;
       return;

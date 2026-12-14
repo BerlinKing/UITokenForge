@@ -170,7 +170,7 @@ export async function sweepRepository(repoRoot, options = {}) {
 
   // 1. Load real Tailwind config color keys (static AST, never executes target code)
   const twConfigCandidates = [...new Set([...spec.tailwindConfigFiles, ...collected.tailwindConfigs])];
-  const twConfig = await loadTailwindConfigKeys(root, twConfigCandidates, spec.tailwindAllowedKeys);
+  const twConfig = await loadTailwindConfigKeys(root, twConfigCandidates, spec.tailwindAllowedKeys, options.strictHistory);
 
   // 2. Scan ALL CSS files first so variable definitions & dark theme coverage are repository-accurate
   const allCssDefs = new Map(); // name -> { root: [], dark: [], other: [] }
