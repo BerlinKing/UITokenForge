@@ -3,7 +3,7 @@ import path from "node:path";
 import { generatedAt, sha, stableSort } from "../utils.mjs";
 import { scanAstFile } from "./ast-scanner.mjs";
 import { scanCssFile } from "./css-scanner.mjs";
-import { loadRegistry, loadSpec, matchGlobList, validateRegistry, validateSpec } from "./schema.mjs";
+import { historyMatch, loadRegistry, loadSpec, matchGlobList, validateRegistry, validateSpec } from "./schema.mjs";
 import {
   isNonColorUtilityValue,
   isTailwindPaletteColor,
@@ -177,7 +177,7 @@ export async function sweepRepository(repoRoot, options = {}) {
   const cssScans = [];
 
   for (const rel of collected.cssFiles) {
-    if (matchGlobList(rel, registry.ignoredPaths)) continue;
+    if (!options.strictHistory && matchGlobList(rel, registry.ignoredPaths)) continue;
     const text = await readFile(path.join(root, rel), "utf8");
     const isTokenDefFile =
       matchGlobList(rel, spec.tokenDefinitionFiles) ||
@@ -212,14 +212,16 @@ export async function sweepRepository(repoRoot, options = {}) {
       replacement: item.replacement ?? null,
     };
 
-    const ex = matchException(finding, registry.exceptions);
+    const history = options.strictHistory ? historyMatch(registry, finding, options.contextFor?.(finding)) : null;
+    if (history?.candidates.length) finding.historyCandidates = history.candidates;
+    const ex = history ? history.exception : matchException(finding, registry.exceptions);
     if (ex) {
       suppressedByRegistry.push({ ...finding, exceptionId: ex.id, exceptionReason: ex.reason });
       return;
     }
 
     if (finding.tier === "T2") {
-      const dec = matchDecision(finding, registry.decisions);
+      const dec = history ? history.decision : matchDecision(finding, registry.decisions);
       if (dec) {
         finding.tier = "T0";
         finding.ruleId = "t0.decision-resolved";
@@ -412,7 +414,7 @@ export async function sweepRepository(repoRoot, options = {}) {
   let scannedCodeFiles = 0;
   for (const rel of collected.codeFiles) {
     if (!isInScope(rel)) continue;
-    if (matchGlobList(rel, registry.ignoredPaths)) continue;
+    if (!options.strictHistory && matchGlobList(rel, registry.ignoredPaths)) continue;
     scannedCodeFiles += 1;
     const text = await readFile(path.join(root, rel), "utf8");
     const astResult = scanAstFile(rel, text);

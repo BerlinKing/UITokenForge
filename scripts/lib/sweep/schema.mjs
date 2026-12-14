@@ -259,3 +259,23 @@ export async function loadRegistry(registryPath) {
   }
   return result.registry;
 }
+
+// V2 without a complete local binding is useful for investigation only.
+export function historyMatch(registry, finding, context, now = Date.now()) {
+  const all = [...registry.exceptions.map(record=>({record,kind:"exception"})),
+    ...registry.decisions.map(record=>({record,kind:"decision"}))];
+  const candidates = all.filter(({record:r})=>r && !r.cancelled &&
+    (!r.paths?.length || matchGlobList(finding.file,r.paths)) &&
+    (!r.ruleIds?.length || r.ruleIds.includes(finding.ruleId)) &&
+    (!r.match || finding.value.includes(r.match) || finding.evidence?.includes(r.match)));
+  const result = {candidates:candidates.map(c=>c.record.id)};
+  if (!context || registry.project!==context.project || candidates.length!==1) return result;
+  const {record,kind}=candidates[0];
+  const expected={...context,file:finding.file,line:finding.line,ruleId:finding.ruleId,value:finding.value};
+  const fields=["project","source","specVersion","specHash","role","theme","property","state","file","line","ruleId","value","column"];
+  if (fields.every(k=>expected[k] && expected[k]===record.context?.[k]) &&
+      (!record.expiresAt || Date.parse(record.expiresAt)>now) &&
+      (kind==="decision" ? record.match===finding.value : record.values?.includes(finding.value)))
+    result[kind]=record;
+  return result;
+}

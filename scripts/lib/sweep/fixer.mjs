@@ -89,7 +89,7 @@ export async function applySweepFixes(repoRoot, report, options = {}) {
       } else {
         res = replaceClassTokenInLine(before, f.value, f.replacement);
       }
-      if (res.count > 0 && res.updated !== before) {
+      if (res.count === 1 && res.updated !== before) {
         lines[idx] = res.updated;
         totalReplacements += res.count;
         fileChanges.push({
@@ -128,4 +128,32 @@ export async function applySweepFixes(repoRoot, report, options = {}) {
     diffs,
     skipped,
   };
+}
+
+import postcss from "postcss";
+import ts from "typescript";
+
+// Offsets are UTF-16 indices into the reviewed preimage, never a line-wide search.
+export function exactEdit(file, text, {offset,from,to}) {
+  if (!Number.isInteger(offset) || offset<0 || from===to || !text.startsWith(from,offset)) return false;
+  let hit=false;
+  if (file.endsWith(".css") && [from,to].every(v=>/^--[a-zA-Z0-9_-]+$/.test(v))) {
+    postcss.parse(text,{map:false}).walkDecls(d=>{
+      if (d.prop.startsWith("--") || d.raws.value?.raw || d.value!=="var("+from+")") return;
+      hit ||= offset===d.source.start.offset+d.prop.length+d.raws.between.length+4;
+    });
+  } else if (/\.[jt]sx$/.test(file) && [from,to].every(v=>/^(?:[\w-]+:)*(?:bg|text|border)-[\w-]+$/.test(v)) &&
+      from.slice(0,from.lastIndexOf(":")+1)===to.slice(0,to.lastIndexOf(":")+1)) {
+    const sf=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
+    if (sf.parseDiagnostics.length) return false;
+    function visit(n) {
+      if (ts.isJsxAttribute(n) && n.name.getText(sf)==="className" && n.initializer && ts.isStringLiteral(n.initializer)) {
+        const raw=n.initializer.getText(sf).slice(1,-1);
+        for (const m of raw.matchAll(/\S+/g)) if (m[0]===from && n.initializer.getStart(sf)+1+m.index===offset) hit=true;
+      }
+      ts.forEachChild(n,visit);
+    }
+    visit(sf);
+  }
+  return hit;
 }
