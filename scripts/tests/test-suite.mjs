@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const req = createRequire(import.meta.url);
 const syntax = process.argv.includes('--syntax');
 const files = [];
-for (const directory of ['scripts', 'scripts/lib', 'scripts/tests']) {
+for (const directory of ['scripts', 'scripts/lib', 'scripts/lib/sweep', 'scripts/tests']) {
   for (const file of (await readdir(path.join(root, directory))).sort()) {
     if (file.endsWith('.mjs') && (syntax || file.endsWith('.test.mjs') || file === 'run-tests.mjs')) files.push(path.join(directory, file));
   }

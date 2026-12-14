@@ -218,7 +218,7 @@ function colorGroup(token) {
   return "other";
 }
 
-function tokenCategory(token) {
+export function tokenCategory(token) {
   const properties = (token.properties ?? []).join(" ").toLowerCase();
   const haystack = `${token.normalizedName} ${token.resolvedValue} ${properties}`.toLowerCase();
   if (token.kind === "shadow" || /(?:^|-)(?:shadow|elevation)(?:-|$)/.test(token.normalizedName)) return "shadow";

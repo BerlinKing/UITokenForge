@@ -1,0 +1,12 @@
+:root {
+  --color-text: #222222;
+  --color-action: #5144e9;
+  --color-panel: #ffffff;
+  --color-overlay: #ffffff;
+}
+.dark {
+  --color-text: #eeeeee;
+  --color-action: #aca5ff;
+  --color-panel: #222222;
+  --color-overlay: #333333;
+}

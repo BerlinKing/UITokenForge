@@ -25,6 +25,8 @@ jobs:
         run: npm run check
       - name: Run all non-browser suites
         run: npm test
+      - name: Verify isolated CLI installation
+        run: npm run test:package
   browser:
     runs-on: ubuntu-latest
     steps:

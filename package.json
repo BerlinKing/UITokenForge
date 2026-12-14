@@ -2,16 +2,52 @@
   "name": "ui-token-forge",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node scripts/tests/test-suite.mjs",
     "test:core": "node scripts/tests/run-tests.mjs",
-    "test:browser": "node scripts/tests/framework-browser.mjs",
-    "check": "node scripts/tests/test-suite.mjs --syntax"
+    "pretest:browser": "npm run build",
+    "test:browser": "node scripts/tests/framework-browser.mjs && node scripts/tests/batch-browser.mjs && node scripts/tests/paths-browser.mjs && node scripts/tests/autonomy-browser.mjs && node scripts/tests/page-browser.mjs && node scripts/tests/token-browser.mjs && node scripts/tests/migration-browser.mjs && node scripts/tests/visual-browser.mjs",
+    "check": "node scripts/tests/test-suite.mjs --syntax",
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "pretest": "npm run build",
+    "precheck": "npm run build",
+    "start": "node dist/cli.js",
+    "prestart": "npm run build",
+    "test:package": "node scripts/tests/package-smoke.mjs"
   },
   "devDependencies": {
-    "playwright": "1.64.0",
+    "@types/node": "20.19.39",
+    "playwright": "1.64.0"
+  },
+  "dependencies": {
+    "pngjs": "7.0.0",
+    "postcss": "8.5.34",
+    "re2js": "2.11.0",
     "typescript": "5.9.3"
-  }
+  },
+  "bin": {
+    "govern-ui": "dist/cli.js"
+  },
+  "optionalDependencies": {
+    "@napi-rs/keyring": "1.3.0"
+  },
+  "files": [
+    "dist/*.js",
+    "prompts/*.md",
+    "scripts/*.mjs",
+    "scripts/lib",
+    "assets",
+    "agents",
+    "references",
+    "SKILL.md",
+    "docs/PRD.md",
+    "docs/plan.md",
+    "docs/cli.md"
+  ]
 }
