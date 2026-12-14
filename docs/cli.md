@@ -203,6 +203,23 @@ node scripts/govern.mjs token /path/to/project --ink --scope apps/editor --json
 - `--to` 核对两种主题、属性、角色、状态、锁定规则及规范依据。差异建议保留，证据不足暂缓，条件满足时可进一步预览。所有结论均为只读。没有匹配也不能证明可以删除。
 - 要验证实际生效情况，按下文 `/verify-page` 的步骤准备页面清单。在 JSON 顶层加入 `"token": "--ink"`，每条实测用例加入 `"tokenPath": "从 paths[].id 取得的 16 位标识"`，保持入口、属性、主题及状态一致。核对清单后输入 `VERIFY`。探针在临时浏览器里两次改变变量并核对计算值。颜色相同但未随之改变时标为可能被覆盖。仅支持可核对的直接 `var(--ink)` 颜色绑定。间接别名、适配器和复杂回退值仍待查。再次输入 `/token --ink` 可查看本次会话内有效的验证回执，源码变化后需重新核验。
 
+## Tailwind 与共享 Token
+
+`tailwind` 在项目根目录读取共享 preset 和变量文件，`--scope` 只限制消费端。下例以 Dashboard 为例，在 Govern UI 仓库运行。先在项目自己的可信构建环境中导出 Tailwind 3 的未压缩 utilities CSS，保留原始选择器与变量。CLI 不执行目标项目配置。
+
+```sh
+node dist/cli.js tailwind /path/to/irise-web \
+  --scope apps/canvas/src/components/dashboard \
+  --preset packages/components/tailwind.preset.mjs \
+  --tokens packages/components/src/styles/tokens.css \
+  --compiled-stdin --json < /tmp/utilities.css > /tmp/plan.json
+```
+
+- 省略 `--compiled-stdin` 可以初查静态引用。支持默认导出的对象字面量、`theme.extend.spacing`、`borderRadius` 及全局 `--font-weight-*`、`--opacity-*`。不能解析的动态表达式请检查 `gaps`。不解析任意 JS 配置或 Tailwind 4 的 CSS 主题。
+- `matched` 要求两条编译规则的选择器上下文、声明、优先级与目标变量值匹配。`review-rule` 需要复核规则。若新类尚未生成，把拟采用的 `rows[].to` 作为临时内容加入同一套 Tailwind 编译，再用同时包含新旧类的结果复查。编译输入最多 8 Mi 字符。
+- 同值的 rem Token 优先于像素刻度。跨单位的 `review-rem` 只按 16px 根字号推算，不进入补丁。`ambiguous-rule` 表示同一类存在多条规则，需检查背景色和背景图等键名冲突。`review-color` 需要按用途选取语义色，`legacy` 仍引用旧变量。`not-in-css` 表示输入中没找到对应简单类，需检查其他 CSS 来源。`unmapped` 包含无需迁移的布局类。
+- 将 `--json` 换成 `--patch` 可以向标准输出生成只含 `matched` 的统一差异。输出含源码上下文，请保存在本地。命令不写项目文件，不更新测试。应用前检查 Token 在目标应用中的导入、条件类、组件合并和 CSS 覆盖顺序。应用后用真实项目重新编译，在浅色、深色和各交互状态验收。没有候选不代表所有类已治理。
+
 ## 调查设计系统
 
 在项目内运行 `govern-ui design`。从本仓库直接运行时，可指定目标目录。
