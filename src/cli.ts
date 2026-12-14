@@ -12,9 +12,11 @@ const help = `Govern UI · 本地 UI 治理工具
   govern-ui map [项目目录] [--scope 路径] [--recon 文件] [--previous 文件] [--json]
   govern-ui changes [项目目录] [--scope 路径] [--base 提交] [--staged] [--json]
   govern-ui chat [--project 目录] [--model 模型ID] [--remember] [--resume]
+  ask 和 chat 可指定 --max-steps 步数 --max-tokens 单轮预算 --max-usd 估算费用阈值
   模型命令可指定 --provider openai|anthropic|compatible
   govern-ui ask "问题" [--scope 路径] [--base 提交] [--staged] [--spec 文件 --confirmed-spec] [--recon 文件] [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
   govern-ui ask "迁移 --old 到 --new" --url http://127.0.0.1:3000/ [--execute verify|apply] [--checks test,build]
+  静态按钮样例可用 --serve-port 端口 代替 --url，单独确认后启动
   govern-ui ask "清理 obsolete.svg" --execute delete
   govern-ui recover resume|rollback 批次号 [项目目录]
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
@@ -27,8 +29,16 @@ ask 支持项目调查、变更检查和指定元素的颜色追踪。问题和�
 
 async function ask(label: string, secret = false, signal?: AbortSignal) {
   signal?.throwIfAborted();
-  const muted = new Writable({ write(_data, _encoding, done) { done(); } });
-  const input = createInterface({ input: process.stdin, output: secret ? muted : process.stderr, terminal: true });
+  const muted = new Writable({
+    write(_data, _encoding, done) {
+      done();
+    },
+  });
+  const input = createInterface({
+    input: process.stdin,
+    output: secret ? muted : process.stderr,
+    terminal: true,
+  });
   const cancel = new AbortController();
   const abort = () => cancel.abort();
   signal?.addEventListener("abort", abort, { once: true });
@@ -47,18 +57,19 @@ async function ask(label: string, secret = false, signal?: AbortSignal) {
 }
 
 async function main([command, ...args]: string[]) {
-  if (command === "config" && args.length===1 && args[0]==="clear") {
+  if (command === "config" && args.length === 1 && args[0] === "clear") {
     await clearConfig();
     console.log("已清除连接配置。系统密钥、环境变量、项目会话和回退记录保持不变。");
     return;
   }
-  if(command==="recover"){
-    if(args.length<2||args.length>3||!process.stdin.isTTY||!process.stderr.isTTY)throw new CliError("args");
-    const {recover}=await import(new URL("../scripts/lib/batch.mjs",import.meta.url).href);
-    const {terminalApproval}=await import(new URL("../scripts/lib/batch-cli.mjs",import.meta.url).href);
-    const result=await recover(args[2]??".",args[0],args[1],terminalApproval);
-    console.log(JSON.stringify(result,null,2));
-    if(!["rolled-back","verified"].includes(result.status))process.exitCode=2;
+  if (command === "recover") {
+    if (args.length < 2 || args.length > 3 || !process.stdin.isTTY || !process.stderr.isTTY)
+      throw new CliError("args");
+    const { recover } = await import(new URL("../scripts/lib/batch.mjs", import.meta.url).href);
+    const { terminalApproval } = await import(new URL("../scripts/lib/batch-cli.mjs", import.meta.url).href);
+    const result = await recover(args[2] ?? ".", args[0], args[1], terminalApproval);
+    console.log(JSON.stringify(result, null, 2));
+    if (!["rolled-back", "verified"].includes(result.status)) process.exitCode = 2;
     return;
   }
   if (command === "batch") {
@@ -84,20 +95,48 @@ async function main([command, ...args]: string[]) {
   if (command && command !== "connect" && command !== "ask" && command !== "chat") throw new CliError("args");
   const question = command === "ask" ? args.shift() : undefined;
   if (command === "ask" && (!question || question.startsWith("-"))) throw new CliError("question");
-  const { values } = parseArgs({ args, options: {
-    execute:{type:"string"},checks:{type:"string"},url:{type:"string"},
-    "max-steps": {type:"string"}, provider: { type: "string" }, remember: {type:"boolean"}, resume: {type:"boolean"},
-    scope: { type: "string" }, base: { type: "string" }, staged: { type: "boolean" },
-    spec: { type: "string" }, "confirmed-spec": { type: "boolean" }, recon: { type: "string" },
-    at: { type: "string" }, project: { type: "string" },
-    model: { type: "string" }, "allow-network": { type: "boolean" }, json: { type: "boolean" },
-  } });
+  const { values } = parseArgs({
+    args,
+    options: {
+      "serve-port": { type: "string" },
+      execute: { type: "string" },
+      checks: { type: "string" },
+      url: { type: "string" },
+      "max-tokens": { type: "string" },
+      "max-usd": { type: "string" },
+      "max-steps": { type: "string" },
+      provider: { type: "string" },
+      remember: { type: "boolean" },
+      resume: { type: "boolean" },
+      scope: { type: "string" },
+      base: { type: "string" },
+      staged: { type: "boolean" },
+      spec: { type: "string" },
+      "confirmed-spec": { type: "boolean" },
+      recon: { type: "string" },
+      at: { type: "string" },
+      project: { type: "string" },
+      model: { type: "string" },
+      "allow-network": { type: "boolean" },
+      json: { type: "boolean" },
+    },
+  });
   if (command !== "ask" && values.at !== undefined) throw new CliError("args");
-  if (command === "connect" && Object.keys(values).some(k => !["model","json","allow-network","provider"].includes(k))) throw new CliError("args");
-  if(values.execute!==undefined && (command!=="ask"||!["verify","apply","delete"].includes(values.execute)))throw new CliError("args");
+  if (
+    command === "connect" &&
+    Object.keys(values).some((k) => !["model", "json", "allow-network", "provider"].includes(k))
+  )
+    throw new CliError("args");
+  if (
+    values.execute !== undefined &&
+    (command !== "ask" || !["verify", "apply", "delete"].includes(values.execute))
+  )
+    throw new CliError("args");
   const prompt = interactive && !values.json ? ask : undefined;
   if (!command) {
-    console.error(`Govern UI · ${process.cwd()}\n本地调查可使用 govern-ui map 或 govern-ui changes。颜色溯源可使用 govern-ui ask "文字颜色来自哪里？"。`);
+    console.error(
+      `Govern UI · ${process.cwd()}\n本地调查可使用 govern-ui map 或 govern-ui changes。颜色溯源可使用 govern-ui ask "文字颜色来自哪里？"。`,
+    );
     const choice = await ask("输入 chat 开始对话，connect 测试连接，回车退出 ");
     if (!choice) return;
     if (choice !== "chat" && choice !== "connect") throw new CliError("args");
@@ -108,24 +147,49 @@ async function main([command, ...args]: string[]) {
   process.once("SIGINT", abort);
   try {
     const options = {
-      maxSteps: values["max-steps"]===undefined?undefined:Number(values["max-steps"]), service: values.provider, model: values.model, allowNetwork: values["allow-network"], prompt,
-      signal: controller.signal, notice: (message: string) => console.error(message),
+      maxTokens: values["max-tokens"] === undefined ? undefined : Number(values["max-tokens"]),
+      maxUSD: values["max-usd"] === undefined ? undefined : Number(values["max-usd"]),
+      maxSteps: values["max-steps"] === undefined ? undefined : Number(values["max-steps"]),
+      service: values.provider,
+      model: values.model,
+      allowNetwork: values["allow-network"],
+      prompt,
+      signal: controller.signal,
+      notice: (message: string) => console.error(message),
     };
-    const {terminalApproval}=await import(new URL("../scripts/lib/batch-cli.mjs",import.meta.url).href);
-    const scope = {url:values.url,execute:values.execute,checks:values.checks?.split(","),approve:prompt?terminalApproval:undefined,root: values.project ?? ".", scope: values.scope, base: values.base, staged: values.staged,
-      spec: values.spec, confirmed: values["confirmed-spec"], recon: values.recon };
+    const { terminalApproval } = await import(new URL("../scripts/lib/batch-cli.mjs", import.meta.url).href);
+    const scope = {
+      port: values["serve-port"] === undefined ? undefined : Number(values["serve-port"]),
+      url: values.url,
+      execute: values.execute,
+      checks: values.checks?.split(","),
+      approve: prompt ? terminalApproval : undefined,
+      root: values.project ?? ".",
+      scope: values.scope,
+      base: values.base,
+      staged: values.staged,
+      spec: values.spec,
+      confirmed: values["confirmed-spec"],
+      recon: values.recon,
+    };
     if (command === "chat") {
       if (!prompt) throw new CliError("args");
       const { chat, formatAnswer } = await import("./agent.js");
-      console.error("/execute verify|apply|delete 目标 仅本轮请求执行，/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
-      await chat({ ...options, ...scope, prompt, remember:values.remember, resume:values.resume }, result => console.log(formatAnswer(result)));
+      console.error(
+        "/execute verify|apply|delete 目标 仅本轮请求执行，/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。",
+      );
+      await chat(
+        { ...options, ...scope, prompt, remember: values.remember, resume: values.resume },
+        (result) => console.log(formatAnswer(result)),
+      );
       return;
     }
     if (command === "ask" && question) {
       const { askAgent, formatAnswer } = await import("./agent.js");
       const result = await askAgent({ ...options, ...scope, question, at: values.at });
       console.log(values.json ? JSON.stringify(result) : formatAnswer(result));
-      if (result.status !== "verified" && (values.execute || result.status !== "static")) process.exitCode = 2;
+      if (result.status !== "verified" && (values.execute || result.status !== "static"))
+        process.exitCode = 2;
       return;
     }
     const result = await connect(options);
@@ -135,13 +199,15 @@ async function main([command, ...args]: string[]) {
   }
 }
 
-main(process.argv.slice(2)).catch(error => {
+main(process.argv.slice(2)).catch((error) => {
   const safe = error instanceof CliError ? error : new CliError("args");
   const [command, ...args] = process.argv.slice(2);
   if ((command === "connect" || command === "ask") && args.includes("--json")) {
     console.log(JSON.stringify({ status: "error", code: safe.code, message: safe.message }));
   } else if (command === "batch") {
-    console.error("操作已停止。检查输入、交互授权、浏览器和源码指纹。已写入的批次可用原清单 resume 或 rollback。");
+    console.error(
+      "操作已停止。检查输入、交互授权、浏览器和源码指纹。已写入的批次可用原清单 resume 或 rollback。",
+    );
   } else if (command === "map" || command === "changes") {
     console.error("govern-ui: 请检查本地命令参数、项目路径和输入文件。");
   } else console.error("govern-ui: " + safe.message);

@@ -85,6 +85,22 @@ try {
   await writeFile(file, after);
   assert.equal((await recover(root, "rollback", id, approve, dir)).status, "rolled-back");
   assert.equal(await readFile(file, "utf8"), css);
+  const port = server.address().port;
+  server.closeAllConnections();
+  await new Promise((resolve) => server.close(resolve));
+  gates.length = 0;
+  const automatic = await run({ url: undefined, port, decisions, checks: [] });
+  assert.equal(automatic.status, "verified");
+  assert.deepEqual(gates, ["review plan and exemptions", "start static preview", "browser", "apply"]);
+  assert.equal(await readFile(file, "utf8"), after);
+  const rollback = await recover(
+    root,
+    "rollback",
+    automatic.observations.at(-1).evidence[0].id,
+    approve,
+    dir,
+  );
+  assert.equal(rollback.status, "rolled-back");
   await rm(path.join(root, "package.json"));
   await mkdir(path.join(root, "src/icons"), { recursive: true });
   const icon = path.join(root, "src/icons/obsolete.svg");

@@ -1,38 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {fileURLToPath} from "node:url";
-import {Task} from "../../dist/task.js";
-import {inventory,draft,coverage} from "../lib/coverage.mjs";
-import {investigate} from "../lib/investigate.mjs";
-const root=fileURLToPath(new URL("./fixtures/agent",import.meta.url));
+import { fileURLToPath } from "node:url";
+import { Task } from "../../dist/task.js";
+import { inventory, draft, coverage } from "../lib/coverage.mjs";
+import { investigate } from "../lib/investigate.mjs";
+const root = fileURLToPath(new URL("./fixtures/agent", import.meta.url));
 
-test("R12 replay distinguishes a narrow scan from a complete consumer inventory",async()=>{
-  const inv=await inventory(root);
-  const narrow=await investigate(root,"map",{scope:"packages"});
-  const full=await investigate(root,"map");
-  assert.equal(narrow.counts.pages,0);
-  assert.equal(full.counts.pages,2);
-  assert.ok(full.evidence.some(e=>e.file==="apps/settings/Page.tsx"&&e.line===3&&e.reason==="dynamic-class"));
-  const m=draft(inv,"--color-action");
-  assert.equal(m.functions.length,2);
-  assert.equal(coverage(inv,m).accepted,false);
-  assert.equal((await inventory(root)).source,inv.source);
+test("R12 replay distinguishes a narrow scan from a complete consumer inventory", async () => {
+  const inv = await inventory(root);
+  const narrow = await investigate(root, "map", { scope: "packages" });
+  const full = await investigate(root, "map");
+  assert.equal(narrow.counts.pages, 0);
+  assert.equal(full.counts.pages, 2);
+  assert.ok(
+    full.evidence.some(
+      (e) => e.file === "apps/settings/Page.tsx" && e.line === 3 && e.reason === "dynamic-class",
+    ),
+  );
+  const m = draft(inv, "--color-action");
+  assert.equal(m.functions.length, 2);
+  assert.equal(coverage(inv, m).accepted, false);
+  assert.equal((await inventory(root)).source, inv.source);
 });
 
-test("R13 plan revisions cannot import authority, fabricate results or reuse IDs",()=>{
-  const task=new Task("save",".");
-  const c={id:"a",name:"map"};
-  assert.throws(()=>task.record(c,{},"rev","static",{}));
-  task.plan(["locate","compare"]);
+test("R13 plan revisions cannot import authority, fabricate results or reuse IDs", () => {
+  const task = new Task("save", ".");
+  const c = { id: "a", name: "map" };
+  assert.throws(() => task.record(c, {}, "rev", "static", {}));
+  task.plan(["locate", "compare"]);
   task.begin(c);
-  assert.equal(task.record(c,{},"rev","static",{}),"E1");
-  assert.throws(()=>task.begin(c));
-  assert.throws(()=>task.plan(["shell"]));
-  const snapshot=task.snapshot("pause");
-  snapshot.steps[0].status="verified";
-  assert.equal(task.snapshot("pause").steps[0].status,"static");
-  assert.equal(Task.readOnly({...snapshot,approved:true}).readOnly,true);
-  assert.throws(()=>Task.readOnly({schema:"unknown"}));
+  assert.equal(task.record(c, {}, "rev", "static", {}), "E1");
+  assert.throws(() => task.begin(c));
+  assert.throws(() => task.plan(["shell"]));
+  const snapshot = task.snapshot("pause");
+  snapshot.steps[0].status = "verified";
+  assert.equal(task.snapshot("pause").steps[0].status, "static");
+  assert.equal(Task.readOnly({ ...snapshot, approved: true }).readOnly, true);
+  assert.throws(() => Task.readOnly({ schema: "unknown" }));
 });
 
 import { askAgent } from "../../dist/agent.js";
@@ -40,120 +44,282 @@ import { replay } from "../../dist/provider.js";
 import { Workspace } from "../../dist/workspace.js";
 import { cp, mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
 import path from "node:path";
-import {tmpdir} from "node:os";
-const call=(name,args={},id=name)=>({usage:{input:2000,output:50},text:"",calls:[{role:"call",name,id,arguments:JSON.stringify(args)}]});
-const end=(text="DONE")=>({text,calls:[]});
-const run=(replies,options={})=>askAgent({root,question:"保存按钮的文字颜色来自哪里？",notice(){},
-  session:{model:"test",provider:replay(replies)},...options});
-const locate=call("locate",{query:"保存",page:0});
-const color=call("trace_color",{property:"color"});
-test("AC23 locates from label, traces theme without path and records tool IDs",async()=>{
-  const r=await run([locate,color,end('{"focus":"theme","evidence":[1,3,4]}')]);
-  assert.equal(r.trace.location,"packages/ui/Button.tsx:4");
-  assert.equal(r.focus,"theme");
-  assert.deepEqual(r.task.steps.map(s=>s.id),["locate","trace_color"]);
+import { tmpdir } from "node:os";
+const call = (name, args = {}, id = name) => ({
+  usage: { input: 2000, output: 50 },
+  text: "",
+  calls: [{ role: "call", name, id, arguments: JSON.stringify(args) }],
 });
-test("R15 R16 scope, stale handles, symlinks, redaction, duplicate labels and paging",async t=>{
-  const dir=await mkdtemp(path.join(tmpdir(),"read-"));
-  t.after(()=>rm(dir,{force:true,recursive:true}));
-  await cp(root,dir,{recursive:true});
-  await writeFile(path.join(dir,"secrets.ts"),"const save=1");
-  await symlink(path.join(dir,"packages/ui"),path.join(dir,"alias"));
-  await writeFile(path.join(dir,"other.tsx"),"<button>Save</button>");
-  assert.equal((await run([locate],{root:dir})).status,"needs-location");
-  const w=await Workspace.open(dir,"packages/ui",new AbortController().signal);
+const end = (text = "DONE") => ({ text, calls: [] });
+const run = (replies, options = {}) =>
+  askAgent({
+    root,
+    question: "保存按钮的文字颜色来自哪里？",
+    notice() {},
+    session: { model: "test", provider: replay(replies) },
+    ...options,
+  });
+const locate = call("locate", { query: "保存", page: 0 });
+const color = call("trace_color", { property: "color" });
+test("AC23 locates from label, traces theme without path and records tool IDs", async () => {
+  const r = await run([locate, color, end('{"focus":"theme","evidence":[1,3,4]}')]);
+  assert.equal(r.trace.location, "packages/ui/Button.tsx:4");
+  assert.equal(r.focus, "theme");
+  assert.deepEqual(
+    r.task.steps.map((s) => s.id),
+    ["locate", "trace_color"],
+  );
+});
+test("R15 R16 scope, stale handles, symlinks, redaction, duplicate labels and paging", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "read-"));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  await cp(root, dir, { recursive: true });
+  await writeFile(path.join(dir, "secrets.ts"), "const save=1");
+  await symlink(path.join(dir, "packages/ui"), path.join(dir, "alias"));
+  await writeFile(path.join(dir, "other.tsx"), "<button>Save</button>");
+  assert.equal((await run([locate], { root: dir })).status, "needs-location");
+  const w = await Workspace.open(dir, "packages/ui", new AbortController().signal);
   await assert.rejects(w.resolve("other.tsx"));
-  const x=await w.search("Save",0,"locate");
-  assert.equal(x.hits.length,1);
-  const id=x.hits[0].handle;
-  await assert.rejects((await Workspace.open(dir,".",w.signal)).lookup(id));
-  await writeFile(path.join(dir,x.hits[0].file),"changed");
-  await assert.rejects(w.lookup(id),{code:"stale"});
-  await assert.rejects(run([call("files",{query:"",page:-1})]),{code:"denied"});
-  await assert.rejects(run([call("map",{write:true})]),{code:"denied"});
-  await assert.rejects(run([call("read",{handle:"../a",page:0})]),{code:"denied"});
+  const x = await w.search("Save", 0, "locate");
+  assert.equal(x.hits.length, 1);
+  const id = x.hits[0].handle;
+  await assert.rejects((await Workspace.open(dir, ".", w.signal)).lookup(id));
+  await writeFile(path.join(dir, x.hits[0].file), "changed");
+  await assert.rejects(w.lookup(id), { code: "stale" });
+  await assert.rejects(run([call("files", { query: "", page: -1 })]), { code: "denied" });
+  await assert.rejects(run([call("map", { write: true })]), { code: "denied" });
+  await assert.rejects(run([call("read", { handle: "../a", page: 0 })]), { code: "denied" });
 });
-test("AC24-25 revises plans across six useful steps and rejects invented citations", async()=>{
-  const r=await run([call("plan",{steps:"locate,inspect"}),locate,color,
-    call("plan",{steps:"consumers,compare,deliver"},"revise"),call("consumers",{token:"current"}),call("map"),
-    end('{"claims":["E5.retain","E6.gaps"]}')]);
-  assert.equal(r.task.plans.length,3);
-  assert.equal(r.task.steps.length,6);
-  assert.match(r.message,/不能直接删除/);
-  assert.match(r.message,/dynamic-class/);
-  const bad=await run([call("map"),end('{"claims":["E5.verified"],"answer":"fake"}')]);
-  assert.doesNotMatch(bad.message,/fake/);
-  assert.match(bad.message,/仅展示工具/);
+test("AC24-25 revises plans across six useful steps and rejects invented citations", async () => {
+  const r = await run([
+    call("plan", { steps: "locate,inspect" }),
+    locate,
+    color,
+    call("plan", { steps: "consumers,compare,deliver" }, "revise"),
+    call("consumers", { token: "current" }),
+    call("map"),
+    end('{"claims":["E5.retain","E6.gaps"]}'),
+  ]);
+  assert.equal(r.task.plans.length, 3);
+  assert.equal(r.task.steps.length, 6);
+  assert.match(r.message, /不能直接删除/);
+  assert.match(r.message, /dynamic-class/);
+  const bad = await run([call("map"), end('{"claims":["E5.verified"],"answer":"fake"}')]);
+  assert.doesNotMatch(bad.message, /fake/);
+  assert.match(bad.message, /仅展示工具/);
 });
-test("AC28 repeated tool with different parameters continues, budget and stalls stop",async()=>{
-  const q=(v,id)=>call("search",{query:v,page:0},id);
-  const r=await run([q("Save","one"),q("Button","two"),q("Button","three")]);
-  assert.equal(r.observations.length,2);
-  assert.match(r.message,/无新进展/);
-  const limited=await run([q("Save","one"),q("Button","two")],{maxSteps:1});
-  assert.equal(limited.task.steps.length,1);
-  assert.match(limited.message,/预算/);
+test("AC28 repeated tool with different parameters continues, budget and stalls stop", async () => {
+  const q = (v, id) => call("search", { query: v, page: 0 }, id);
+  const r = await run([q("Save", "one"), q("Button", "two"), q("Button", "three")]);
+  assert.equal(r.observations.length, 2);
+  assert.match(r.message, /无新进展/);
+  const limited = await run([q("Save", "one"), q("Button", "two")], { maxSteps: 1 });
+  assert.equal(limited.task.steps.length, 1);
+  assert.match(limited.message, /预算/);
 });
-test("AC25 long chat rechecks a prior selection without leaking source",async t=>{
-  const {chat}=await import("../../dist/agent.js");
-  const home=await mkdtemp(path.join(tmpdir(),"conversation-"));
-  t.after(()=>rm(home,{recursive:true,force:true}));
-  const questions=["保存按钮的文字颜色来自哪里","主题","入口","页面","约定","这个 Token 能删除吗","/exit"];
-  const results=[], requests=[];
-  const model=replay([locate,color,end('{"focus":"source","evidence":[1]}'),
-    ...["init","map","map","init"].flatMap(k=>[call(k),end()]),call("consumers",{token:"current"}),end()]);
-  await chat({root,model:"test",allowNetwork:true,prompt:async()=>questions.shift(),notice(){}},r=>results.push(r),{
-    home,env:{OPENAI_API_KEY:"fake"},provider:()=>({generate(req){requests.push(req);return model.generate(req)}})});
-  assert.equal(results.at(-1).observations[0].counts.usages,2);
-  assert.match(JSON.stringify(requests.at(-1)),/保存按钮/);
-  assert.doesNotMatch(JSON.stringify(requests),/Button.tsx|\.button.primary|action|#5144/);
+test("AC25 long chat rechecks a prior selection without leaking source", async (t) => {
+  const { chat } = await import("../../dist/agent.js");
+  const home = await mkdtemp(path.join(tmpdir(), "conversation-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const questions = [
+    "保存按钮的文字颜色来自哪里",
+    "主题",
+    "入口",
+    "页面",
+    "约定",
+    "这个 Token 能删除吗",
+    "/exit",
+  ];
+  const results = [],
+    requests = [];
+  const model = replay([
+    locate,
+    color,
+    end('{"focus":"source","evidence":[1]}'),
+    ...["init", "map", "map", "init"].flatMap((k) => [call(k), end()]),
+    call("consumers", { token: "current" }),
+    end(),
+  ]);
+  await chat(
+    { root, model: "test", allowNetwork: true, prompt: async () => questions.shift(), notice() {} },
+    (r) => results.push(r),
+    {
+      home,
+      env: { OPENAI_API_KEY: "fake" },
+      provider: () => ({
+        generate(req) {
+          requests.push(req);
+          return model.generate(req);
+        },
+      }),
+    },
+  );
+  assert.equal(results.at(-1).observations[0].counts.usages, 2);
+  assert.match(JSON.stringify(requests.at(-1)), /保存按钮/);
+  assert.doesNotMatch(JSON.stringify(requests), /Button.tsx|\.button.primary|action|#5144/);
 });
-test("snippet is opt-in for a specific endpoint and a rejection sends no source",async()=>{
-  const requests=[];
-  const provider={async generate(req){
-    requests.push(req);
-    if(requests.length===1)return locate;
-    if(requests.length===2)return call("snippet",{handle:JSON.parse(req.messages.at(-1).output).hits[0].handle});
-    return end();
-  }};
-  let prompt="";
-  await run([],{endpoint:"https://test.invalid",session:{model:"test",provider},prompt:async s=>{prompt=s;return "no"}});
-  assert.match(prompt,/test.invalid/);
-  assert.doesNotMatch(JSON.stringify(requests),/className|Button.tsx/);
-  assert.equal(JSON.parse(requests[2].messages.at(-1).output).denied,true);
+test("snippet is opt-in for a specific endpoint and a rejection sends no source", async () => {
+  const requests = [];
+  const provider = {
+    async generate(req) {
+      requests.push(req);
+      if (requests.length === 1) return locate;
+      if (requests.length === 2)
+        return call("snippet", { handle: JSON.parse(req.messages.at(-1).output).hits[0].handle });
+      return end();
+    },
+  };
+  let prompt = "";
+  await run([], {
+    endpoint: "https://test.invalid",
+    session: { model: "test", provider },
+    prompt: async (s) => {
+      prompt = s;
+      return "no";
+    },
+  });
+  assert.match(prompt, /test.invalid/);
+  assert.doesNotMatch(JSON.stringify(requests), /className|Button.tsx/);
+  assert.equal(JSON.parse(requests[2].messages.at(-1).output).denied, true);
 });
 
-test("A3 full preview binds both callers, flags dynamic line, rejects narrow scope",async()=>{
- const preview=call("preview",{token:"--color-action"});
- const options={question:"治理 --color-action"};
- const result=await run([preview,end()],options);
- const view=result.observations[0];
- assert.equal(view.counts.functions,2);
- assert.equal(view.counts.red,66);
- assert.equal(view.counts.yellow,2);
- assert.equal(view.counts.files,0);
- assert.ok(view.evidence.some(e=>e.file==="apps/settings/Page.tsx"&&e.line===3));
- assert.equal((await run([preview],{...options,scope:"packages"})).status,"needs-location");
- await assert.rejects(run([call("preview",{token:"--color-action",approved:true})],options));
+test("A3 full preview binds both callers, flags dynamic line, rejects narrow scope", async () => {
+  const preview = call("preview", { token: "--color-action" });
+  const options = { question: "治理 --color-action" };
+  const result = await run([preview, end()], options);
+  const view = result.observations[0];
+  assert.equal(view.counts.functions, 2);
+  assert.equal(view.counts.red, 66);
+  assert.equal(view.counts.yellow, 2);
+  assert.equal(view.counts.files, 0);
+  assert.ok(view.evidence.some((e) => e.file === "apps/settings/Page.tsx" && e.line === 3));
+  assert.equal((await run([preview], { ...options, scope: "packages" })).status, "needs-location");
+  await assert.rejects(run([call("preview", { token: "--color-action", approved: true })], options));
 });
 
-import {propose,authorizePlan} from "../lib/autonomy.mjs";
-test("A3 approval binds source, exact offsets, reviewed exemptions and immutable plan",async t=>{
- const dir=await mkdtemp(path.join(tmpdir(),"preview-"));
- t.after(()=>rm(dir,{recursive:true}));
- const css=":root{--old:red;--new:red} button{color:var(--old)}";
- await writeFile(path.join(dir,"index.html"),'<link rel="stylesheet" href="/app.css"><button>Save</button>');
- await writeFile(path.join(dir,"app.css"),css);
- const plan=await propose(dir,"--old",{question:"迁移 --old 到 --new",url:"http://localhost:3000/"});
- assert.deepEqual(plan.p.blocks,[]);
- assert.equal(plan.p.files[0].edits[0].offset,css.lastIndexOf("--old"));
- assert.equal(await authorizePlan(dir,plan),false);
- assert.equal(await authorizePlan(dir,plan,async()=>false),false);
- assert.equal(await authorizePlan(dir,plan,async()=>{await writeFile(path.join(dir,"app.css"),css+" ");return true}),false);
+import { propose, authorizePlan } from "../lib/autonomy.mjs";
+test("A3 approval binds source, exact offsets, reviewed exemptions and immutable plan", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "preview-"));
+  t.after(() => rm(dir, { recursive: true }));
+  const css = ":root{--old:red;--new:red} button{color:var(--old)}";
+  await writeFile(
+    path.join(dir, "index.html"),
+    '<link rel="stylesheet" href="/app.css"><button>Save</button>',
+  );
+  await writeFile(path.join(dir, "app.css"), css);
+  const plan = await propose(dir, "--old", {
+    question: "迁移 --old 到 --new",
+    url: "http://localhost:3000/",
+  });
+  assert.deepEqual(plan.p.blocks, []);
+  assert.equal(plan.p.files[0].edits[0].offset, css.lastIndexOf("--old"));
+  assert.equal(await authorizePlan(dir, plan), false);
+  assert.equal(await authorizePlan(dir, plan, async () => false), false);
+  assert.equal(
+    await authorizePlan(dir, plan, async () => {
+      await writeFile(path.join(dir, "app.css"), css + " ");
+      return true;
+    }),
+    false,
+  );
 });
 
-test("Host plan can name investigation tools without executing them",async()=>{
- const r=await run([call("plan",{steps:"locate,trace_color,compare,map,consumers,verify,deliver"}),locate,color,end()]);
- assert.deepEqual(r.task.plans.at(-1),["locate","inspect","compare","consumers","consumers","verify","deliver"]);
- assert.deepEqual(r.task.steps.map(s=>s.tool),["plan","locate","trace_color"]);
+test("Host plan can name investigation tools without executing them", async () => {
+  const r = await run([
+    call("plan", { steps: "locate,trace_color,compare,map,consumers,verify,deliver" }),
+    locate,
+    color,
+    end(),
+  ]);
+  assert.deepEqual(r.task.plans.at(-1), [
+    "locate",
+    "inspect",
+    "compare",
+    "consumers",
+    "consumers",
+    "verify",
+    "deliver",
+  ]);
+  assert.deepEqual(
+    r.task.steps.map((s) => s.tool),
+    ["plan", "locate", "trace_color"],
+  );
+});
+
+test("A malformed prose plan grants nothing and can be corrected on the next call", async () => {
+  const r = await run([
+    call("plan", { steps: "trace selected button color, change files" }),
+    locate,
+    color,
+    end(),
+  ]);
+  assert.equal(r.task.plans.length, 1);
+  assert.equal(r.trace.location, "packages/ui/Button.tsx:4");
+});
+
+test("Missing or exhausted price budget stops before the next model call", async (t) => {
+  const env = ["GOVERN_UI_INPUT_USD_PER_MILLION", "GOVERN_UI_OUTPUT_USD_PER_MILLION"];
+  for (const name of env) {
+    const old = process.env[name];
+    t.after(() => {
+      if (old === undefined) delete process.env[name];
+      else process.env[name] = old;
+    });
+    delete process.env[name];
+  }
+  await assert.rejects(run([locate], { maxUSD: 1 }), { code: "budget" });
+  for (const name of env) process.env[name] = "1";
+  const answer = await run([locate, color], { maxUSD: 0.001 });
+  assert.equal(answer.task.steps.length, 1);
+  assert.equal(answer.status, "partial");
+});
+
+import { withSite } from "../lib/static-site.mjs";
+import { createServer } from "node:http";
+test("Static server requires an approved fixed port, limits files, closes after failure", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "serve-"));
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(
+    path.join(dir, "index.html"),
+    '<link rel="stylesheet" href="app.css"><button>Save</button>',
+  );
+  await writeFile(path.join(dir, "app.css"), "button{}");
+  const probe = createServer();
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = probe.address().port,
+    url = "http://127.0.0.1:" + port + "/";
+  const m = { port, functions: [{ states: [{ url }] }] };
+  await assert.rejects(
+    withSite(
+      dir,
+      m,
+      async () => true,
+      async () => {},
+    ),
+    { code: "EADDRINUSE" },
+  );
+  await new Promise((resolve) => probe.close(resolve));
+  await assert.rejects(
+    withSite(
+      dir,
+      m,
+      async () => false,
+      async () => {},
+    ),
+    /Cancelled/,
+  );
+  await assert.rejects(
+    withSite(
+      dir,
+      m,
+      async () => true,
+      async () => {
+        assert.equal((await fetch(url + "package.json")).status, 404);
+        assert.equal(await (await fetch(url + "app.css")).text(), "button{}");
+        throw Error("stop");
+      },
+    ),
+    /stop/,
+  );
+  await assert.rejects(fetch(url));
 });

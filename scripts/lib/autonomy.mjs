@@ -1,6 +1,7 @@
 import { inventory, trace, draft, review, digest } from "./coverage.mjs";
 import { investigate, projectJson } from "./investigate.mjs";
 import { batch } from "./batch.mjs";
+import { withSite } from "./static-site.mjs";
 import { validateProbe } from "./probe.mjs";
 
 function rgb(value) {
@@ -47,6 +48,11 @@ function staticButton(inv, u) {
 }
 
 export async function propose(root, token, options) {
+  if (options.port !== undefined) {
+    if (options.url || !Number.isInteger(options.port) || options.port < 1024 || options.port > 65535)
+      throw Error("Invalid port");
+    options = { ...options, url: "http://127.0.0.1:" + options.port + "/" };
+  }
   const inv = await inventory(root);
   const pages = await investigate(root, "map");
   const m = draft(inv, token);
@@ -79,6 +85,7 @@ export async function propose(root, token, options) {
     m.spec.legacyTokens[token] = { replacement: names[1], tier: "T0", role };
   }
   m.checks = options.checks;
+  m.port = options.port;
   let simple = !!uses.length;
   if (!options.spec || m.functions[0]?.feature === "") {
     const seen = new Set();
@@ -254,7 +261,7 @@ export async function executePlan(root, proposal, action, approve, signal, home)
       !(await authorizePlan(root, proposal, gate))
     )
       return response("blocked", "没有可执行的已复核计划或授权已失效。");
-    const result = await batch(action, root, proposal.m, gate, home);
+    const result = await withSite(root, proposal.m, gate, () => batch(action, root, proposal.m, gate, home));
     if (action === "delete")
       return response(
         result.status === "deleted" ? "verified" : "blocked",

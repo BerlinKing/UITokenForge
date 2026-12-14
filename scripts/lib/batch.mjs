@@ -1,3 +1,4 @@
+import { withSite } from "./static-site.mjs";
 import path from "node:path";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -292,5 +293,6 @@ export async function recover(root, action, id, approve, home = homedir()) {
     record.id !== id
   )
     throw Error("Stale journal");
-  return batch(action, root, record.manifest, approve, home);
+  const run = () => batch(action, root, record.manifest, approve, home);
+  return action === "rollback" ? run() : withSite(root, record.manifest, approve, run);
 }
