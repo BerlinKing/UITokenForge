@@ -122,11 +122,21 @@ async function investigate(
     ws.scope === "." && options.approve && !/只读|禁止修改|不要改|read.only/i.test(question)
       ? options.execute
       : undefined;
-  const tools = registry(!!initial, action);
+  let tools = registry(!!initial);
   let proposal;
 
+  const instruction = await loadInstructions(initial ? "trace-color" : "runtime");
   const messages: Message[] = [
-    { role: "system", content: await loadInstructions(initial ? "trace-color" : "runtime") },
+    {
+      role: "system",
+      content:
+        action && !initial
+          ? instruction +
+            "\nThe operator requested " +
+            action +
+            ". The execute tool appears only after an eligible preview or asset investigation."
+          : instruction,
+    },
     ...recall(options.history ?? [], question),
     { role: "user", content: question },
   ];
@@ -431,6 +441,15 @@ async function investigate(
     summary.claims = Object.keys(claims);
     if (result) {
       observations.push(result);
+      if (name === "preview" || name === "assets") {
+        const ready =
+          proposal &&
+          (proposal.asset
+            ? action === "delete"
+            : action !== "delete" && proposal.p.files.length > 0 && !proposal.p.blocks.length);
+        tools = registry(false, ready ? action : undefined);
+        summary.executionAvailable = !!(ready && action);
+      }
       summary = { ...summary, counts: result.counts, status: result.status };
       if (name === "execute" || result.status === "blocked") return finish();
     }

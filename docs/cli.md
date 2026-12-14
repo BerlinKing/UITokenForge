@@ -29,6 +29,38 @@ cli="$demo/node_modules/.bin/govern-ui"
 
 `govern-ui map [目录]` 和 `govern-ui changes [目录]` 默认使用当前目录，不调用模型。参数与输出沿用[只读调查说明](plan.md)。changes 需要 Git 工作树根目录，无有效基准时返回 2。直接使用已安装包时无需全局 TypeScript 或 Codex。
 
+## 目标驱动的调查与执行
+
+首次测试可以在仓库根目录使用公共样例。下面的 ask 和 chat 使用所选模型，会产生服务商请求。只做本地测试可先运行 `npm test`、`npm run test:browser` 或 `govern-ui map`。
+
+```sh
+node dist/cli.js ask "保存按钮文字颜色来自哪里？哪些页面会受影响？" --project scripts/tests/fixtures/agent
+node dist/cli.js chat --project scripts/tests/fixtures/agent
+```
+
+在会话中先问“保存按钮的文字颜色来自哪里？”，再问“能删这个 Token 吗？”。Agent 可以先按文案定位、检查声明，再反查消费者。样例中应能核对 Button.tsx 第 4 行、两种主题、两个页面以及设置页第 3 行的动态类名。仅扫描 packages 时无法证明调用方完整。未授权全项目调查时须报告缺口。
+
+工具调用只返回匿名句柄、类别、数量和证据关系。文件、行号与项目片段默认在本地显示。只有看到单独的端点和脱敏内容预览并同意后，snippet 才能发送该片段。工具输出按不可信数据处理。不要在问题中输入私有路径、凭据或敏感文本。
+
+### 无需手填清单的最小示例
+
+在临时目录准备一个纯静态按钮，先预览，再按需尝试执行。在工具仓库运行下列命令。请选用项目允许的空闲端口。已运行的本地服务用 `--url http://127.0.0.1:3000/` 代替 `--serve-port 3000`。工具不会改选端口。
+
+```sh
+site="$(mktemp -d)"
+printf '%s\n' '<link rel="stylesheet" href="/app.css"><button>Save</button>' > "$site/index.html"
+printf '%s\n' ':root{--old:#5144e9;--new:#5144e9} button{color:var(--old)}' > "$site/app.css"
+node dist/cli.js ask "预览迁移 --old 到 --new" --project "$site" --serve-port 3000
+node dist/cli.js ask "迁移 --old 到 --new" --project "$site" --serve-port 3000 --execute apply
+```
+
+- 默认只调查或预览。使用 `--execute verify` 仅请求写前验证，`--execute apply` 请求验证和修改。交互式 chat 用 `/execute apply 迁移 --old 到 --new`。授权只对该轮有效。模型看不到确认码。非交互、JSON 和 `--allow-network` 都无法授权写入。
+- 先核对文件、精确位置、替换、规范和不适用项，再分别确认启动静态服务、浏览器、源码及可选的 `--checks test,build,type-check`。每个确认码限时 5 分钟。拒绝运行脚本时源码可能已按此前授权修改，请检查日志。已有应用优先提供自己的测试地址。内建服务仅在本机回环地址提供 index.html 与其链接的单个 CSS。
+- 自动推导限于一个样式链接与纯文本 button 组成的静态页面。每个选择器 button 或 #id 必须唯一，旧值须为单一 :root 下的六位十六进制颜色或 red。模型不能自行指定替换值。按顺序给出两个 Token 或使用 `--spec 文件 --confirmed-spec` 指定项目内 V2 规范。按页面、模块、功能分别核查 34 项。示例实际检查悬浮、聚焦、按下、浅色、深色、小视口及语言环境。其余不适用项先交用户复核。复杂应用仍需补齐状态与触发依据。现有清单可用下文的 batch 入口处理。
+- chat 中按决策卡输入 `/decide 范围哈希 keep 理由` 可保留某个消费者，也可用 change 或 defer。再次提交原目标生成新预览。语义决定不会授予写权限。内容、项目、规范或路径变化使原决定失效。
+- 恢复时在可信终端执行 `govern-ui recover resume 批次号 目录` 或 `govern-ui recover rollback 批次号 目录`，无需模型连接。复验先核对实际前后像，拒绝覆盖后续人工编辑。日志保留历史检查与失败状态。
+- 先问“obsolete.svg 还能删吗？”。确认后可用 `--execute delete` 或 `/execute delete 清理 obsolete.svg`。自动试删只支持具备单一可验证 Token 矩阵、无脚本且没有引用或动态风险的静态站点内部 SVG。确认隔离试删后还需单独确认删除。公共导出和 Token 定义保留。
+
 ## 测试 OpenAI 连接
 
 在终端运行 `node dist/cli.js connect` 或已安装的 `govern-ui connect`。提供账户可用且支持函数调用的模型 ID，确认发送后输入 API Key。按 Ctrl+C 可取消。未提供命令时，交互终端显示启动引导，非交互环境显示帮助。
@@ -47,14 +79,14 @@ cli="$demo/node_modules/.bin/govern-ui"
 node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4
 ```
 
-使用已安装的命令时，也可以在目标项目根目录运行 `govern-ui ask "packages/ui/Button.tsx:4 文字颜色来自哪里？"`。位置要指向原生元素的 JSX 开始标签。含空格的路径请用带引号的 --at。缺少位置或一行无法唯一定位时，交互模式会追问。单独提供 --at 时，这个位置优先。
+使用已安装的命令时，也可以在目标项目根目录运行 `govern-ui ask "packages/ui/Button.tsx:4 文字颜色来自哪里？"`。位置要指向原生元素的 JSX 开始标签。含空格的路径请用带引号的 --at。未指定位置时可自主调查。指定位置后若仍无法唯一定位，交互模式会追问。单独提供 --at 时，这个位置优先。
 
 1. 程序绑定项目和位置。模型只选择 color、background-color 或 border-color，无法指定其他文件或执行命令。只读取目标 JSX/TSX 与直接导入的 CSS，累计限制为 2 MiB，不跟随符号链接。
 2. 授权后发送你的问题、系统指令、工具定义以及后续匿名证据编号和关系。单独指定的位置及读取的源码留在本地。问题中的简单文件行号会被替换，请避免在问题中输入密钥、私有路径及其他敏感内容。
 3. 模型按调用 ID 收到结果并选择证据。终端根据本地追踪结果展示位置、声明、主题候选和限制。示例应显示 .button.primary 优先于 .button，--color-action 有 :root 和 .dark 两个绑定。没有执行浏览器视觉验证。
-4. 每次任务最多请求模型 4 次，授权后限时 60 秒，单次网络请求限时 30 秒。重复调用、未注册工具或参数越权会停止。模型的证据编号无效时回退到本地结果。
+4. 默认允许 20 步工具调用，--max-steps 可指定 1 至 50 步。只读任务授权后限时 60 秒，执行请求默认 15 分钟，单次网络请求限时 30 秒。重复调用、未注册工具或参数越权会停止。模型的证据编号无效时回退到本地结果。
 
-指定 --json 时使用非交互模式，需要 --allow-network 及预配置的模型和凭据。governui.ask/1 的 static 表示静态匹配，退出码 0。partial、needs-location 和 unsupported 退出码为 2，分别表示证据不全、需要位置和当前工具不支持该任务。输入、连接或工具调用失败返回 1，用户取消返回 130。只想在本地查已知位置时，可直接使用 [plan trace](plan.md)，无需模型。
+指定 --json 时使用非交互模式，需要 --allow-network 及预配置的模型和凭据。governui.ask/1 的 static 表示静态匹配，退出码 0。verified 表示已验证本批范围。执行请求未达到 verified、blocked、failed、partial、needs-location 和 unsupported 退出码为 2，分别表示证据不全、需要位置和当前工具不支持该任务。输入、连接或工具调用失败返回 1，用户取消返回 130。只想在本地查已知位置时，可直接使用 [plan trace](plan.md)，无需模型。
 
 ## 验证
 
@@ -62,17 +94,19 @@ node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scri
 
 ## 只读调查与连续提问
 
-使用 `govern-ui chat --project <目录>` 开始会话，输入 /reset 清空上下文或 /exit 退出。模型仅获得最近三轮问题与工具状态，仍需避免在问题中输入私有信息。一次性查询可用 `govern-ui ask "检查本次改动" --project <目录> --json --allow-network`。授权覆盖当前调查或当前对话。无进展时停止，模型服务错误最多重试一次。单次问题预算为 16000 个 Token，会话为 48000 个，按每次响应后的实际用量或估算值检查，不能作为硬性金额上限。
+使用 `govern-ui chat --project <目录>` 开始会话，输入 /reset 清空上下文或 /exit 退出。模型可获得首轮、最近三轮、相关问题和最近一次颜色调查的状态，仍需避免在问题中输入私有信息。一次性查询可用 `govern-ui ask "检查本次改动" --project <目录> --json --allow-network`。授权覆盖当前调查或当前对话。无进展时停止，模型服务错误最多重试一次。单次问题预算默认为 16000 个 Token，可用 --max-tokens 调整，会话为 48000 个，按每次响应后的实际用量或估算值检查，不能作为硬性金额上限。
 
 宿主固定 --scope、--base、--staged、--recon 和 --spec 等参数。项目发现、地图、Git 增量、元素调查及 Sweep 仅向模型回传计数。recon 需要相对项目路径的元素范围文件，Sweep 需要 --spec 和 --confirmed-spec 表明本轮使用已核验的规范。缺少输入时返回 blocked。原始证据仅在本地展示，每个调查最多展示 50 条。指定 --at 时仅开放颜色追踪。
 
 ## 可选会话与服务商
 
-chat 默认只在内存运行。--remember 或 /save 将最近三轮问题与任务摘要保存到用户目录 ~/.govern-ui/projects。/history 查看，/undo 撤回末轮后可重新提问，/forget 清空并移除保存的会话。--resume 仅读取当前工作树和端点的记录，源文件发生变化时需要重新调查。恢复不意味着批准写入。请勿在对话中粘贴密钥。
+chat 默认只在内存运行。--remember 或 /save 将最近至多 24 轮问题、任务摘要和选定目标引用保存到用户目录 ~/.govern-ui/projects。/history 查看，/undo 撤回末轮后可重新提问，/forget 清空并移除保存的会话。--resume 仅读取当前工作树和端点的记录，源文件发生变化时需要重新调查。恢复不意味着批准写入。请勿在对话中粘贴密钥。
 
 connect、ask 和 chat 支持 --provider anthropic（ANTHROPIC_API_KEY、ANTHROPIC_MODEL）或 --provider compatible（GOVERN_UI_COMPAT_URL 为 HTTPS 基址，GOVERN_UI_COMPAT_MODEL 为模型 ID）。兼容服务可以交互输入 Key，环境变量 GOVERN_UI_COMPAT_KEY 还须将 GOVERN_UI_COMPAT_KEY_ENDPOINT 设为基址加 /chat/completions 的完整地址。OpenAI 设置和凭据不会被这些服务继承。其他端点目前不保存密钥。模型用量以输入输出 Token 为准，不推断服务商实际账单。
 
 在 chat 使用 /usage 查看会话输入、输出、估算用量。ask --json 返回单轮 usage。可选填 GOVERN_UI_INPUT_USD_PER_MILLION 和 GOVERN_UI_OUTPUT_USD_PER_MILLION，单位为美元每百万 Token。缺任一单价或用量不完整时 usdEstimate 为 null。估算不含工具费用、缓存差价或失败请求。
+
+设置两项单价后，可用 --max-usd 设定累计估算费用阈值。缺少单价、用量不明或已达到阈值时不再请求下一轮。已经发出的请求仍可能超过估算阈值。
 
 ## 本地批次
 

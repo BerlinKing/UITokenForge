@@ -323,3 +323,51 @@ test("Static server requires an approved fixed port, limits files, closes after 
   );
   await assert.rejects(fetch(url));
 });
+
+test("Execution tools are absent until an eligible exact preview is reviewed", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "staged-"));
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(
+    path.join(dir, "index.html"),
+    '<link rel="stylesheet" href="/app.css"><button>Save</button>',
+  );
+  await writeFile(path.join(dir, "app.css"), ":root{--old:red;--new:red} button{color:var(--old)}");
+  const calls = [];
+  const replies = [call("preview", { token: "--old" }), call("execute", { action: "apply" })];
+  const r = await askAgent({
+    root: dir,
+    question: "迁移 --old 到 --new",
+    url: "http://localhost:3000/",
+    execute: "apply",
+    notice() {},
+    approve: async () => false,
+    session: {
+      model: "test",
+      provider: {
+        async generate(request) {
+          calls.push(request.tools.some((t) => t.name === "execute"));
+          return replies.shift();
+        },
+      },
+    },
+  });
+  assert.deepEqual(calls, [false, true]);
+  assert.equal(r.status, "blocked");
+  assert.equal(r.task.steps.at(-1).status, "blocked");
+});
+
+test("A3 suggests a background role and stops on mixed uses", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "role-"));
+  t.after(() => rm(dir, { recursive: true }));
+  await writeFile(
+    path.join(dir, "index.html"),
+    '<link rel="stylesheet" href="app.css"><button>Save</button>',
+  );
+  const css = ":root{--old:red;--new:red} button{background-color:var(--old)}";
+  const preview = () =>
+    propose(dir, "--old", { question: "迁移 --old 到 --new", url: "http://localhost:3000/" });
+  await writeFile(path.join(dir, "app.css"), css);
+  assert.equal((await preview()).m.spec.canonicalTokens["--new"].property, "background");
+  await writeFile(path.join(dir, "app.css"), css + " button{color:var(--old)}");
+  assert.equal((await preview()).p.files.length, 0);
+});

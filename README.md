@@ -29,6 +29,8 @@ The same core workflow supports both. Team records are maintained through Codex 
 
 ## Standalone CLI preview
 
+Try a label-only investigation with `npm start -- ask "Where does the Save button text color come from?" --project scripts/tests/fixtures/agent`. The runtime can plan, locate controls, inspect styles and follow shared consumers. See the [interactive walkthrough](docs/cli.md#目标驱动的调查与执行) for reviewed static button migrations, browser verification, recovery and internal SVG trials. The default session is read-only. Execution requires separate terminal approvals. Real provider acceptance for this revision is pending.
+
 Run the local tools with Node.js 20+ and Git. From this checkout, run `npm ci`, then `npm start -- map /path/to/frontend` or `npm start -- changes /path/to/frontend`. Both work without Codex or an API key. The optional `connect` command tests OpenAI tool calling. Use `npm start -- ask "Where does the text color come from?" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4` for a read-only, model-assisted trace with your own key. See the [CLI guide](docs/cli.md) for local installation and credential handling.
 
 ### Review a scoped change

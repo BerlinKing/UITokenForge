@@ -29,7 +29,7 @@ function staticButton(inv, u) {
     !/^\s*<link rel="stylesheet" href="\/?[\w./-]+\.css">\s*(?:<button(?: id="[\w-]+")?>[^<>]+<\/button>\s*)+$/.test(
       html,
     ) ||
-    !html.includes(u.file + '"') ||
+    (!html.includes('href="' + u.file + '"') && !html.includes('href="/' + u.file + '"')) ||
     !/^(?:button|#[\w-]+)$/.test(u.selector)
   )
     return;
@@ -81,8 +81,17 @@ export async function propose(root, token, options) {
   } else if (names.length === 2 && names[0] === token && names[1] !== token) {
     const role = "action";
     m.origin = "user goal, proposed button mapping";
-    m.spec.canonicalTokens[names[1]] = { role, property: "text" };
-    m.spec.legacyTokens[token] = { replacement: names[1], tier: "T0", role };
+    const properties = new Set(uses.map((u) => u.property));
+    const property = new Map([
+      ["color", "text"],
+      ["background-color", "background"],
+      ["border-top-color", "stroke"],
+      ["fill", "icon"],
+    ]).get(uses[0]?.property);
+    if (properties.size === 1 && property) {
+      m.spec.canonicalTokens[names[1]] = { role, property };
+      m.spec.legacyTokens[token] = { replacement: names[1], tier: "T0", role };
+    }
   }
   m.checks = options.checks;
   m.port = options.port;
@@ -268,6 +277,18 @@ export async function executePlan(root, proposal, action, approve, signal, home)
         result.status === "deleted" ? "隔离试删、删除及复验通过。" : "删除未完成，请检查恢复记录。",
         result,
       );
+    if (result.status === "baseline-blocked" || (action === "verify" && !result.accepted)) {
+      const matrix = result.result ?? result;
+      const failures = matrix.rows
+        .filter((r) => !r.na && (r.status !== "green" || !r.evidence?.pass))
+        .map((r) => r.id);
+      return response("blocked", "写前验证未通过，源码保持不变。", {
+        id,
+        failed: failures,
+        counts: matrix.counts,
+        errors: matrix.errors,
+      });
+    }
     const ok = result.status === "verified" || result.accepted === true;
     return response(
       ok ? "verified" : result.status === "verification-failed" ? "failed" : "blocked",
