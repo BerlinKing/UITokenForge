@@ -14,6 +14,8 @@ const help = `Govern UI · 本地 UI 治理工具
   govern-ui chat [--project 目录] [--model 模型ID] [--remember] [--resume]
   模型命令可指定 --provider openai|anthropic|compatible
   govern-ui ask "问题" [--scope 路径] [--base 提交] [--staged] [--spec 文件 --confirmed-spec] [--recon 文件] [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
+  govern-ui ask "迁移 --old 到 --new" --url http://127.0.0.1:3000/ [--execute verify|apply] [--checks test,build]
+  govern-ui recover resume|rollback 批次号 [项目目录]
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
   govern-ui config clear\n  govern-ui --help | --version
 
@@ -49,6 +51,15 @@ async function main([command, ...args]: string[]) {
     console.log("已清除连接配置。系统密钥、环境变量、项目会话和回退记录保持不变。");
     return;
   }
+  if(command==="recover"){
+    if(args.length<2||args.length>3||!process.stdin.isTTY||!process.stderr.isTTY)throw new CliError("args");
+    const {recover}=await import(new URL("../scripts/lib/batch.mjs",import.meta.url).href);
+    const {terminalApproval}=await import(new URL("../scripts/lib/batch-cli.mjs",import.meta.url).href);
+    const result=await recover(args[2]??".",args[0],args[1],terminalApproval);
+    console.log(JSON.stringify(result,null,2));
+    if(!["rolled-back","verified"].includes(result.status))process.exitCode=2;
+    return;
+  }
   if (command === "batch") {
     const { batchCli } = await import(new URL("../scripts/lib/batch-cli.mjs", import.meta.url).href);
     return batchCli(args);
@@ -73,6 +84,7 @@ async function main([command, ...args]: string[]) {
   const question = command === "ask" ? args.shift() : undefined;
   if (command === "ask" && (!question || question.startsWith("-"))) throw new CliError("question");
   const { values } = parseArgs({ args, options: {
+    execute:{type:"string"},checks:{type:"string"},url:{type:"string"},
     "max-steps": {type:"string"}, provider: { type: "string" }, remember: {type:"boolean"}, resume: {type:"boolean"},
     scope: { type: "string" }, base: { type: "string" }, staged: { type: "boolean" },
     spec: { type: "string" }, "confirmed-spec": { type: "boolean" }, recon: { type: "string" },
@@ -81,6 +93,7 @@ async function main([command, ...args]: string[]) {
   } });
   if (command !== "ask" && values.at !== undefined) throw new CliError("args");
   if (command === "connect" && Object.keys(values).some(k => !["model","json","allow-network","provider"].includes(k))) throw new CliError("args");
+  if(values.execute!==undefined && (command!=="ask"||!["verify","apply"].includes(values.execute)))throw new CliError("args");
   const prompt = interactive && !values.json ? ask : undefined;
   if (!command) {
     console.error(`Govern UI · ${process.cwd()}\n本地调查可使用 govern-ui map 或 govern-ui changes。颜色溯源可使用 govern-ui ask "文字颜色来自哪里？"。`);
@@ -97,12 +110,13 @@ async function main([command, ...args]: string[]) {
       maxSteps: values["max-steps"]===undefined?undefined:Number(values["max-steps"]), service: values.provider, model: values.model, allowNetwork: values["allow-network"], prompt,
       signal: controller.signal, notice: (message: string) => console.error(message),
     };
-    const scope = { root: values.project ?? ".", scope: values.scope, base: values.base, staged: values.staged,
+    const {terminalApproval}=await import(new URL("../scripts/lib/batch-cli.mjs",import.meta.url).href);
+    const scope = {url:values.url,execute:values.execute,checks:values.checks?.split(","),approve:prompt?terminalApproval:undefined,root: values.project ?? ".", scope: values.scope, base: values.base, staged: values.staged,
       spec: values.spec, confirmed: values["confirmed-spec"], recon: values.recon };
     if (command === "chat") {
       if (!prompt) throw new CliError("args");
       const { chat, formatAnswer } = await import("./agent.js");
-      console.error("/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
+      console.error("/execute verify|apply 目标 仅本轮请求执行，/review 文件，/decide 范围 change|keep|defer 理由，/decisions 查看，/usage 用量，/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
       await chat({ ...options, ...scope, prompt, remember:values.remember, resume:values.resume }, result => console.log(formatAnswer(result)));
       return;
     }
@@ -110,7 +124,7 @@ async function main([command, ...args]: string[]) {
       const { askAgent, formatAnswer } = await import("./agent.js");
       const result = await askAgent({ ...options, ...scope, question, at: values.at });
       console.log(values.json ? JSON.stringify(result) : formatAnswer(result));
-      if (result.status !== "static") process.exitCode = 2;
+      if (result.status !== "verified" && (values.execute || result.status !== "static")) process.exitCode = 2;
       return;
     }
     const result = await connect(options);

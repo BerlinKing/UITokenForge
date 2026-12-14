@@ -72,11 +72,24 @@ export async function observe(inv, rows, after = false) {
         if (r.assertVisible) await page.locator(r.assertVisible).waitFor({ state: "visible" });
         if (page.url() !== url.href || (r.themeSelector && !(await page.locator(r.themeSelector).count())))
           continue;
-        if (r.state === "hover" && !(await el.evaluate((node) => node.matches(":hover")))) continue;
+        if (r.state === "active" && r.press === true) {
+          await el.hover();
+          await page.mouse.down();
+        }
+        // In quirks mode bare :hover and :active only match links.
+        if (
+          (r.state === "hover" || (r.state === "active" && r.press === true)) &&
+          !(await el.evaluate(
+            (node, state) => node.matches(CSS.escape(node.localName) + ":" + state),
+            r.state,
+          ))
+        )
+          continue;
         if (r.state === "focus" && !(await el.evaluate((node) => node.matches(":focus")))) continue;
         if (r.state === "disabled" && !(await el.isDisabled())) continue;
         if (
           !["hover", "focus", "disabled", "dark", "light", "locale", "responsive"].includes(r.state) &&
+          !(r.state === "active" && r.press === true) &&
           !r.assertVisible
         )
           continue;

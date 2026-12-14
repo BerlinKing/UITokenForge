@@ -206,6 +206,7 @@ export async function batch(action, root, m, approve, home = homedir()) {
       record = {
         ...details,
         files,
+        manifest: m,
         refs: inv.refs,
         baseline: [...baseline],
         completed: [],
@@ -216,10 +217,23 @@ export async function batch(action, root, m, approve, home = homedir()) {
   await ask(action, { ...details, baseline: record.baseline.map(([id, o]) => [id, o.image]) });
   if (!journal) journal = path.join(await journalDir(inv, home), fileName);
   if (!reverse && (await inventory(root)).source !== inv.source) throw Error("Source drift");
+  if (record.post || record.completed.length) {
+    (record.attempts ??= []).push({
+      action: record.action,
+      completed: record.completed,
+      post: record.post,
+      checks: record.checks,
+      failed: record.failed,
+    });
+    delete record.post;
+    delete record.checks;
+    delete record.failed;
+  }
   record.action = action;
   record.approved = Date.now();
   record.completed = [];
-  if (Buffer.byteLength(JSON.stringify(record)) > 1024 * 1024) throw Error("Split batch before writing");
+  if (!reverse && Buffer.byteLength(JSON.stringify(record)) > 1024 * 1024)
+    throw Error("Split batch before writing");
   await save(journal, record);
   for (const f of files) {
     if (Date.now() - record.approved > 300000) throw Error("Expired");
@@ -236,7 +250,12 @@ export async function batch(action, root, m, approve, home = homedir()) {
   const checks = await engineering(updated, m.checks, ask);
   const rescanned = await inventory(root);
   const drift = rescanned.source !== updated.source;
-  const observations = drift ? new Map() : await observe(rescanned, p.map.rows, true);
+  // A kept consumer must remain bound to its original Token.
+  const applied = new Set(files.flatMap((f) => f.edits.map((e) => JSON.stringify([e.file, e.offset]))));
+  const afterRows = p.map.rows.map((row) =>
+    applied.has(JSON.stringify([row.ref, row.offset])) ? row : { ...row, target: row.token },
+  );
+  const observations = drift ? new Map() : await observe(rescanned, afterRows, true);
   const failed = record.baseline
     .filter(([key, b]) => {
       const a = observations.get(key);
@@ -246,6 +265,7 @@ export async function batch(action, root, m, approve, home = homedir()) {
   record.post = [...observations];
   record.checks = checks;
   record.failed = failed;
+  if (Buffer.byteLength(JSON.stringify(record)) > 1900000) throw Error("Verification report too large");
   await save(journal, record);
   return {
     id,
@@ -258,4 +278,19 @@ export async function batch(action, root, m, approve, home = homedir()) {
     gaps: updated.gaps,
     verified: record.baseline.length - failed.length,
   };
+}
+
+export async function recover(root, action, id, approve, home = homedir()) {
+  if (!["resume", "rollback"].includes(action) || !/^[a-f0-9]{64}$/.test(id)) throw Error("Invalid recovery");
+  const inv = await inventory(root);
+  const dir = path.join(await realpath(home), ".govern-ui", "batches", inv.project);
+  const record = JSON.parse(await readSource(dir, id + ".json"));
+  if (
+    !record.manifest ||
+    digest([inv.project, record.manifest]) !== id ||
+    record.project !== inv.project ||
+    record.id !== id
+  )
+    throw Error("Stale journal");
+  return batch(action, root, record.manifest, approve, home);
 }

@@ -20,3 +20,8 @@ corresponding receipt. Do not invent raw values or outcomes.
 When a user asks whether a previously traced Token can be removed, call consumers
 with token "current". Look for shared and dynamic paths before concluding. A lack
 of visible usages never grants deletion authority.
+
+For a migration request call preview with the original Token. Inspect coverage
+and revise plans for unresolved consumers. Only when execute is offered and the
+user wants that specific operation, request it after preview. Terminal review is
+mandatory. Never supply approvals. When execute is absent remain strictly read-only.

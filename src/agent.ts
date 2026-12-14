@@ -21,6 +21,7 @@ type Investigation = Connection & Scope & {
   maxSteps?:number;
   selection?:Selection;
   endpoint?:string;
+  home?:string;
   decisions?: Map<string,{choice:string;reason:string}>;
   scopes?:Set<string>;
 };
@@ -29,7 +30,7 @@ type Result = {
   schema: "governui.ask/1";
   usage?: ReturnType<typeof budgetProvider>["usage"];
   observations?: Observation[];
-  status: "blocked" | "static" | "partial" | "needs-location" | "unsupported";
+  status: "verified" | "failed" | "blocked" | "static" | "partial" | "needs-location" | "unsupported";
   message: string;
   task?: ReturnType<Task["snapshot"]>;
   trace?: Trace;
@@ -88,7 +89,10 @@ async function investigate(options: Investigation, model: string, provider: Prov
   const task=new Task(question,ws.scope,limit);
   task.plan(initial?["inspect","deliver"]:["locate","inspect","deliver"]);
   const receipts=new Map<string,Record<string,string>>();
-  const tools=registry(!!initial);
+  const action=ws.scope==="." && options.approve && !/只读|禁止修改|不要改|read.only/i.test(question)?options.execute:undefined;
+  const tools=registry(!!initial,action);
+  let proposal;
+
   const messages:Message[]=[{role:"system",content:await loadInstructions(initial?"trace-color":"runtime")},
     ...recall(options.history??[],question),{role:"user",content:question}];
   let target=initial?parseTarget(initial):undefined;
@@ -101,7 +105,7 @@ async function investigate(options: Investigation, model: string, provider: Prov
     const partial=warning || observations.some(o=>o.status==="partial");
     const focus=trace?selectFocus(text,trace):undefined;
     const answer=trace?complete(trace,focus,warning??(focus?undefined:"模型未给出有效证据编号，仅展示本地调查结果。")):undefined;
-    const status=blocked?"blocked":partial?"partial":answer?.status??(observations.length?"static":"unsupported");
+    const status=observations.at(-1)?.tool==="execute"?observations.at(-1)!.status:blocked?"blocked":partial?"partial":answer?.status??(observations.length?"static":"unsupported");
     const narrative=trace && focus?"":explain(text,receipts);
     const message=observations.map(o=>[o.tool+" · "+o.message,Object.entries(o.counts).map(([k,v])=>k+"="+v).join(" "),
       ...o.evidence.map(e=>JSON.stringify(e)),o.omitted?"另有 "+o.omitted+" 项未展示":""].filter(Boolean).join("\n")).join("\n");
@@ -136,6 +140,9 @@ async function investigate(options: Investigation, model: string, provider: Prov
       task.plan(steps);
       options.notice("计划 "+steps.join(" → "));
       summary={steps};
+    }else if(name==="execute"){
+      const {executePlan}=await import(new URL("../scripts/lib/autonomy.mjs",import.meta.url).href);
+      result=await executePlan(ws.root,proposal,action,options.approve,signal,options.home);
     }else if(name==="consumers"||name==="preview"){
       const token=args.token==="current"?selection?.token:String(args.token);
       if(ws.scope!=="."||!token||!/^--[\w-]+$/.test(token)||
@@ -143,13 +150,13 @@ async function investigate(options: Investigation, model: string, provider: Prov
       if(token===selection?.token && selection && !trace){
         const selected=parseTarget(selection.at);
         await ws.resolve(selected.scope);
-        const check=await executeTool("trace_color",JSON.stringify({property:"color"}),ws.root,selected,signal,ws.scope);
+        const check=await executeTool("trace_color",JSON.stringify({property:selection.property??"color"}),ws.root,selected,signal,ws.scope);
         if(fingerprint(check.evidence)!==selection.digest) return need("原有样式已变化，请重新定位元素。");
       }
       if(name==="preview"){
         const {propose}=await import(new URL("../scripts/lib/autonomy.mjs",import.meta.url).href);
         try{
-          const proposal=await propose(ws.root,token,options);
+          proposal=await propose(ws.root,token,options);
           result=proposal.observation;
           for(const card of proposal.p.analysis.cards) options.scopes?.add(card.scope);
         }catch{result={tool:name,status:"blocked",message:"请核对规范、入口或项目版本。",counts:{},evidence:[],omitted:0};}
@@ -184,7 +191,7 @@ async function investigate(options: Investigation, model: string, provider: Prov
       }else {
         trace=next;
         const token=next.evidence.find(r=>r.relation==="优先")?.value.match(/var\(\s*(--[\w-]+)/)?.[1];
-        selection=token?{token,at:next.location,digest:fingerprint(next.evidence)}:undefined;
+        selection=token?{token,property:String(args.property),at:next.location,digest:fingerprint(next.evidence)}:undefined;
         summary.hasToken=!!token;
       }
     }else if(Object.hasOwn(domains,name)){
@@ -231,7 +238,7 @@ async function investigate(options: Investigation, model: string, provider: Prov
     if(result){
       observations.push(result);
       summary={...summary,counts:result.counts,status:result.status};
-      if(result.status==="blocked")return finish();
+      if(name==="execute"||result.status==="blocked")return finish();
     }
     messages.push(...(reply.reasoning??[]),call,{role:"result",id:call.id,output:JSON.stringify({...summary,receipt:evidence})});
   }
@@ -255,7 +262,7 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   const stop = () => controller.abort(new CliError("cancelled"));
   if (options.signal?.aborted) stop();
   options.signal?.addEventListener("abort", stop, { once: true });
-  const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? 60000);
+  const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? (options.execute?900000:60000));
   try {
     const meter=budgetProvider(provider,16000,!options.session);
     const result = await investigate({...options,endpoint},model,meter,controller.signal,question,at);
@@ -338,7 +345,8 @@ ${help}`);
     }
     let result: Result;
     try {
-      result = await askAgent({ ...options, question, session, history,decisions,scopes,selection,endpoint:auth.url });
+      const request=question.match(/^\/execute (apply|verify) (.+)$/);
+      result = await askAgent({ ...options,execute:request?.[1], question:request?.[2]??question, session, history,decisions,scopes,selection,endpoint:auth.url });
     } catch (error) {
       if (!(error instanceof CliError) || error.code !== "tools") throw error;
       options.notice("本轮未收到符合要求的工具调用，无法给出调查结论。请换个问法。\n" + help);
@@ -346,7 +354,7 @@ ${help}`);
     }
     if(result.trace){
       const token=result.trace.evidence.find(r=>r.relation==="优先")?.value.match(/var\(\s*(--[\w-]+)/)?.[1];
-      selection=token?{token,at:result.trace.location,digest:fingerprint(result.trace.evidence)}:undefined;
+      selection=token?{token,property:result.trace.evidence.find(e=>e.relation==="优先")?.prop,at:result.trace.location,digest:fingerprint(result.trace.evidence)}:undefined;
     }
     display(result);
     if (result.status === "unsupported" || result.status === "needs-location") continue;

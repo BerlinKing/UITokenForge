@@ -1,8 +1,8 @@
 import { CliError, type Message, type Provider, type ModelRequest } from "./provider.js";
 
-export type Scope = { root: string; scope?: string; base?: string; staged?: boolean; spec?: string; confirmed?: boolean; recon?: string };
+export type Scope = { root: string; url?:string; checks?:string[]; execute?:string; approve?:(kind:string,details:unknown,signal:AbortSignal)=>Promise<boolean>; scope?: string; base?: string; staged?: boolean; spec?: string; confirmed?: boolean; recon?: string };
 export type Observation = {
-  tool: string; status: "blocked" | "partial" | "static"; message: string;
+  tool: string; status: "blocked" | "partial" | "static" | "verified" | "failed"; message: string;
   counts: Record<string, number>; evidence: unknown[]; omitted: number;
 };
 export function budgetProvider(provider: Provider, budget = 16000, retry = true) {

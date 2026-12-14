@@ -38,11 +38,12 @@ export const domains={
   recon:"Investigate the user supplied annotated UI scope.",
   sweep:"Scan against the user supplied confirmed policy."
 };
-export function registry(pinned:boolean){
+export function registry(pinned:boolean,action?:string){
   const r=new Registry();
   const property=["color","background-color","border-color"];
   r.add("trace_color","Trace the selected element's CSS property. Without an explicit selection first locate or select a control.",{property});
   if(pinned)return r;
+  if(action)r.add("execute","Request terminal review for the current preview. Only the operator can approve.",{action:[action]},"approval");
   r.add("preview","Draft a local coverage matrix and exact migration preview for a user-named CSS variable or current.",{token:"text"},"proposal");
   r.add("consumers","Reverse lookup for a CSS variable from the question or use current for the traced Token.",{token:"text"});
   r.add("plan","Propose or revise steps as a comma-separated list of locate,inspect,compare,consumers,preview,verify,recover,deliver.",{steps:"text"},"proposal");

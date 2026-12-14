@@ -139,6 +139,7 @@ export async function propose(root, token, options) {
           reason: "plain static button",
           url: options.url,
           expected: button.expected,
+          press: r.state === "active",
           data: "static",
           locale: r.state === "locale" ? "zh-CN" : "en",
           viewport: r.state === "responsive" ? { width: 375, height: 720 } : r.viewport,
@@ -223,4 +224,51 @@ export async function authorizePlan(root, proposal, approve) {
     recovery: "govern-ui recover rollback " + p.id,
   });
   return ok && (await inventory(root)).source === m.source && digest([m.project, m]) === p.id;
+}
+
+export async function executePlan(root, proposal, action, approve, signal, home) {
+  const response = (status, message, data = {}) => ({
+    tool: "execute",
+    status,
+    message,
+    counts: {
+      verified: data.verified ?? data.passed ?? 0,
+      failed: data.failed?.length ?? data.failures ?? 0,
+    },
+    evidence: [data],
+    omitted: 0,
+  });
+  const id = proposal?.p.id;
+  const gate = async (kind, details) => {
+    signal.throwIfAborted();
+    const start = Date.now();
+    return (await approve(kind, details, signal)) && !signal.aborted && Date.now() - start <= 300000;
+  };
+  try {
+    if (
+      !proposal ||
+      !approve ||
+      !["verify", "apply"].includes(action) ||
+      !(await authorizePlan(root, proposal, gate))
+    )
+      return response("blocked", "没有可执行的已复核计划或授权已失效。");
+    const result = await batch(action, root, proposal.m, gate, home);
+    const ok = result.status === "verified" || result.accepted === true;
+    return response(
+      ok ? "verified" : result.status === "verification-failed" ? "failed" : "blocked",
+      ok
+        ? action === "verify"
+          ? "写前验证通过，未修改源码。"
+          : "已应用并复验批准的范围。"
+        : "请检查失败状态与基线。写入后可用 recover resume 或 rollback 核对批次 " + id,
+      result,
+    );
+  } catch (e) {
+    return response("blocked", "操作已停止。请核对授权、文件差异及已有批次记录。", {
+      id,
+      reason: /^(Cancelled|Expired|Source drift|Unexpected diff)/.test(e.message)
+        ? e.message
+        : "上次操作未完成",
+    });
+  }
 }

@@ -5,7 +5,7 @@ import path from "node:path";
 import { CliError, type Message } from "./provider.js";
 
 const digest = (s:string) => createHash("sha256").update(s).digest("hex");
-export type Selection={token:string;at:string;digest:string};
+export type Selection={token:string;property?:string;at:string;digest:string};
 export async function projectMemory(directory:string, channel:string, home=homedir()) {
   const root = await realpath(directory);
   const info = await lstat(root);
@@ -57,7 +57,7 @@ export async function projectMemory(directory:string, channel:string, home=homed
       const data=await load();
       const s=data?.selection;
       if(!s || !/^--[\w-]+$/.test(s.token)||typeof s.at!=="string"||data.source!==await fingerprint())return;
-      return {token:s.token,at:s.at,digest:s.digest};
+      return {token:s.token,at:s.at,digest:s.digest,property:s.property};
     },
     async resume():Promise<Message[]> {
       const data = await load();

@@ -96,11 +96,11 @@ export async function authorize(options: Connection, purpose: "probe" | "trace",
   if (!validModel(model) || model === credentialEnv) throw new CliError("model");
 
   const disclosure = purpose === "trace"
-    ? "发送问题、治理指令、工具定义和匿名证据关系。请勿在问题中包含敏感内容。不会附加源码、文件名或截图。"
+    ? "发送问题、治理指令、工具定义和匿名证据关系。请勿在问题中包含敏感内容。默认不会附加源码、文件名或截图。发送脱敏片段和本地执行须分别授权。"
     : "仅发送鉴权凭据、模型 ID、固定测试消息和空工具定义，不发送项目内容。";
   notice(`${kind} · ${url} · ${model}\n${disclosure}请求可能产生模型费用。`);
   const yes = async (label: string) => /^(y|yes)$/i.test((await prompt?.(label + " [y/N] ")) ?? "");
-  if (!options.allowNetwork && !await yes(purpose === "trace" ? "允许本次只读调查外发？" : "允许本次连接测试？")) {
+  if (!options.allowNetwork && !await yes(purpose === "trace" ? "允许本次调查外发？" : "允许本次连接测试？")) {
     throw new CliError(prompt ? "cancelled" : "consent");
   }
   let key = credentialEnv?.trim();
