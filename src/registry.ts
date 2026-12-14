@@ -49,6 +49,15 @@ export class Registry {
       cost: 1,
     });
   }
+  // A read may still change the selected target, ask for consent or stage a
+  // proposal. Only independent tools may share a model response.
+  canGroup(name: string, scope: string) {
+    if (this.entries.get(name)?.effect !== "read") return false;
+    return (
+      ["map", "init", "read", "files", "search", "references", "git_status"].includes(name) ||
+      (scope === "." && ["changes", "recon", "sweep"].includes(name))
+    );
+  }
   definitions() {
     return Array.from(this.entries.values(), (v) => structuredClone(v.definition));
   }

@@ -5,10 +5,10 @@ import { CliError, type Message, type Provider } from "./provider.js";
 import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js";
 
 import { recall, explain, facts, redactSnippet } from "./context.js";
-import { Task, fingerprint, operations, type Operation } from "./task.js";
+import { Task, fingerprint, operations, type Call, type Operation } from "./task.js";
 import { describePages } from "./product.js";
 import { Workspace } from "./workspace.js";
-import { registry, domains } from "./registry.js";
+import { registry, domains, type Args } from "./registry.js";
 import { projectMemory, type Selection } from "./memory.js";
 import { budgetProvider, type Scope, type Observation } from "./survey.js";
 
@@ -246,42 +246,61 @@ async function investigate(
     observations,
     task: task.snapshot("clarify"),
   });
+  const pending: { call: Call; args: Args }[] = [];
+  let groupProgress = false;
   for (let round = 0; round <= task.limit; round++) {
     signal.throwIfAborted();
-    let reply;
-    try {
-      reply = await provider.generate({ model, messages: [...messages], tools: tools.definitions() }, signal);
-    } catch (e) {
-      if ((observations.length || trace) && e instanceof CliError && !signal.aborted)
-        return finish("", e.message);
-      throw e;
+    if (!pending.length) {
+      let reply;
+      try {
+        reply = await provider.generate(
+          { model, messages: [...messages], tools: tools.definitions() },
+          signal,
+        );
+      } catch (e) {
+        if ((observations.length || trace) && e instanceof CliError && !signal.aborted)
+          return finish("", e.message);
+        throw e;
+      }
+      signal.throwIfAborted();
+      if (!reply.calls.length) {
+        if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED")
+          throw new CliError("tools");
+        return finish(reply.text);
+      }
+      if (round + reply.calls.length > limit) return finish("", "剩余任务预算不足，未执行这组调用。");
+      const grouped = reply.calls.length > 1;
+      groupProgress = false;
+      const invalidGroup = "模型请求了多个工具，其中存在不能组合或无效的调用，整组均未执行。";
+      if (grouped && reply.calls.some((c) => !tools.canGroup(c.name, ws.scope)))
+        return rejectCall(invalidGroup);
+      // Validate every ID, argument and dependency against the pre-turn
+      // workspace before dispatching any member. Each costs one tool step.
+      for (const call of reply.calls) {
+        try {
+          task.begin(call);
+        } catch (error) {
+          if (!(error instanceof CliError) || error.code !== "denied") throw error;
+          return rejectCall("工具调用编号重复或格式无效。");
+        }
+        let args;
+        try {
+          args = tools.parse(call);
+        } catch (error) {
+          if (!(error instanceof CliError) || error.code !== "denied") throw error;
+          if (grouped) return rejectCall(invalidGroup);
+          const known = tools.definitions().find((tool) => tool.name === call.name);
+          return rejectCall(known ? known.name + " 的参数不符合要求。" : "模型请求的工具在当前阶段不可用。");
+        }
+        if (typeof args.handle === "string" && !ws.hasHandle(args.handle))
+          return rejectCall(grouped ? invalidGroup : call.name + " 引用了本轮未返回的源码位置。");
+        if (typeof args.query === "string" && !args.query.trim() && call.name !== "files")
+          return rejectCall(grouped ? invalidGroup : call.name + " 缺少有效的搜索内容。");
+        pending.push({ call, args });
+      }
+      messages.push(...(reply.reasoning ?? []), ...reply.calls);
     }
-    signal.throwIfAborted();
-    if (!reply.calls.length) {
-      if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED") throw new CliError("tools");
-      return finish(reply.text);
-    }
-    if (reply.calls.length !== 1) return rejectCall("模型同时请求了多个工具，已拒绝这组调用。");
-    if (round === limit) return finish("", "已达到任务预算。");
-    const call = reply.calls[0];
-    try {
-      task.begin(call);
-    } catch (error) {
-      if (!(error instanceof CliError) || error.code !== "denied") throw error;
-      return rejectCall("工具调用编号重复或格式无效。");
-    }
-    let args;
-    try {
-      args = tools.parse(call);
-    } catch (error) {
-      if (!(error instanceof CliError) || error.code !== "denied") throw error;
-      const known = tools.definitions().find((tool) => tool.name === call.name);
-      return rejectCall(known ? known.name + " 的参数不符合要求。" : "模型请求的工具在当前阶段不可用。");
-    }
-    if (typeof args.handle === "string" && !ws.hasHandle(args.handle))
-      return rejectCall(call.name + " 引用了本轮未返回的源码位置。");
-    if (typeof args.query === "string" && !args.query.trim() && call.name !== "files")
-      return rejectCall(call.name + " 缺少有效的搜索内容。");
+    const { call, args } = pending.shift()!;
     const name = call.name;
     if (name !== "read") options.notice("正在执行 " + name + "…");
     let result: Observation | undefined;
@@ -473,10 +492,10 @@ async function investigate(
           next: more ? "advance_page" : "finish_or_change_source",
         };
         task.record(call, args, fingerprint(feedback), "partial", feedback);
-        if (redirectedRead || (!observations.length && !trace))
+        if (!pending.length && !groupProgress && (redirectedRead || (!observations.length && !trace)))
           return finish("", "没有新增源码证据，已停止重复读取。");
         redirectedRead = true;
-        messages.push(...(reply.reasoning ?? []), call, {
+        messages.push({
           role: "result",
           id: call.id,
           output: JSON.stringify(feedback),
@@ -529,7 +548,12 @@ async function investigate(
       result?.status ?? trace?.status ?? "static",
       local,
     );
-    if (!evidence) return finish("", "重复调查无新进展，已停止。");
+    if (!evidence) {
+      if (!pending.length && !groupProgress) return finish("", "重复调查无新进展，已停止。");
+      messages.push({ role: "result", id: call.id, output: JSON.stringify({ noNewEvidence: true }) });
+      continue;
+    }
+    groupProgress = true;
     const claims = facts(
       result ?? { tool: name, counts: {}, message: "", status: "static", evidence: [], omitted: 0 },
       name === "trace_color" ? trace : undefined,
@@ -550,7 +574,7 @@ async function investigate(
       summary = { ...summary, counts: result.counts, status: result.status };
       if (name === "execute" || result.status === "blocked") return finish();
     }
-    messages.push(...(reply.reasoning ?? []), call, {
+    messages.push({
       role: "result",
       id: call.id,
       output: JSON.stringify({ ...summary, receipt: evidence }),

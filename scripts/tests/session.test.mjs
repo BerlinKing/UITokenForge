@@ -80,3 +80,19 @@ test("only official DeepSeek Flash compatible requests disable thinking", async 
     assert.deepEqual(body.thinking, expected ? { type: "disabled" } : undefined);
   }
 });
+
+test("Anthropic keeps a group of tool uses and their matching results in two messages",async()=>{
+ let body;
+ const provider=alternative("anthropic","https://example.invalid","fake",async(_,opts)=>{
+   body=JSON.parse(opts.body);
+   return Response.json({content:[{type:"text",text:"DONE"}]});
+ });
+ const ids=["x","y"];
+ await provider.generate({model:"demo",tools:[],messages:[
+   ...ids.map(id=>({role:"call",name:"map",id,arguments:"{}"})),
+   ...ids.map(id=>({role:"result",output:"{}",id}))
+ ]});
+ assert.deepEqual(body.messages.map(m=>m.role),["assistant","user"]);
+ assert.deepEqual(body.messages[0].content.map(b=>b.id),ids);
+ assert.deepEqual(body.messages[1].content.map(b=>b.tool_use_id),ids);
+});

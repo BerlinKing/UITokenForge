@@ -473,6 +473,7 @@ test("DeepSeek-compatible chat survives parallel requests after map and a denied
   const responses = [
     [step("one", "map")],
     [step("two", "init"), step("three", "map")],
+    [],
     [step("four", "shell")],
     [step("five", "init")],
     [],
@@ -508,11 +509,26 @@ test("DeepSeek-compatible chat survives parallel requests after map and a denied
       provider: () => provider,
     },
   );
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
   assert.equal(requests[1].messages.at(-1).tool_call_id, "one");
-  assert.doesNotMatch(JSON.stringify(requests.slice(2)), /"shell"|"three"/);
+  const group = requests[2].messages.slice(-3);
+  assert.deepEqual(
+    group[0].tool_calls.map((c) => c.id),
+    ["two", "three"],
+  );
+  assert.deepEqual(
+    group.slice(1).map((r) => r.tool_call_id),
+    ["two", "three"],
+  );
+  assert.equal(JSON.parse(group[1].content).counts.modules, 3);
+  assert.equal(JSON.parse(group[2].content).noNewEvidence, true);
+  assert.doesNotMatch(JSON.stringify(requests.slice(3)), /"shell"|"three"/);
   assert.equal(results.length, 2);
-  assert.match(results[0].message, /多个工具/);
+  assert.doesNotMatch(results[0].message, /多个工具/);
+  assert.deepEqual(
+    results[0].observations.map((r) => r.tool),
+    ["map", "init"],
+  );
   assert.match(results[0].message, /Save/);
   assert.equal(results[1].observations[0].tool, "init");
   assert.ok(notices.some((s) => s.includes("可以继续提问")));
@@ -587,4 +603,85 @@ test("Overlapping reads only report new lines, preserving pagination, snippet ac
   await writeFile(path.join(dir, file), source + " ");
   await assert.rejects(ws.readWindow(handle, 0), { code: "stale" });
   assert.equal((await ws.readWindow((await ws.source(file)).handle, 0)).hits.length, 12);
+});
+
+const together = (...replies) => ({
+  text: "",
+  calls: replies.flatMap((r) => r.calls),
+  usage: { input: 100, output: 20 },
+});
+test("A group is preflighted before any tool runs, including IDs, handles, authority and remaining budget", async () => {
+  const first = call("init");
+  for (const last of [
+    call("execute", { action: "apply" }),
+    call("snippet", { handle: "private" }),
+    call("map", { write: true }),
+    call("read", { handle: "fake", page: 0 }),
+    call("shell"),
+    call("map", {}, "init"),
+    call("select", { handle: "fake" }),
+  ]) {
+    const notices = [];
+    const result = await run([call("map"), together(first, last)], {
+      notice: (s) => notices.push(s),
+      prompt: async () => assert.fail("unexpected prompt"),
+    });
+    assert.deepEqual(notices, ["正在执行 map…"]);
+    assert.deepEqual(
+      result.observations.map((o) => o.tool),
+      ["map"],
+    );
+    assert.match(result.message, /已停止/);
+  }
+  const limited = await run([call("map"), together(first, call("files", { query: "", page: 0 }))], {
+    maxSteps: 2,
+  });
+  assert.match(limited.message, /预算/);
+  assert.equal(limited.task.steps.length, 1);
+  const duplicate = new Task("duplicate", ".");
+  for (const id of ["a", "b"]) {
+    const request = call("init", {}, id).calls[0];
+    duplicate.begin(request);
+    duplicate.record(request, {}, "unchanged", "static", {});
+    assert.throws(() => duplicate.begin(request), { code: "denied" });
+  }
+});
+
+test("Two independent reads after map share one model round with separate receipts and no source disclosure", async () => {
+  const requests = [];
+  const answer = await run([], {
+    session: {
+      model: "replay",
+      provider: {
+        async generate(req) {
+          requests.push(req);
+          if (requests.length === 1) return call("map");
+          if (requests.length === 2) {
+            const { pages } = JSON.parse(req.messages.at(-1).output);
+            return together(...pages.map(({ handle }, i) => call("read", { handle, page: 0 }, "page" + i)));
+          }
+          return end();
+        },
+      },
+    },
+  });
+  assert.equal(requests.length, 3);
+  const batch = requests[2].messages.slice(-4);
+  assert.deepEqual(
+    batch.map((m) => [m.role, m.id]),
+    [
+      ["call", "page0"],
+      ["call", "page1"],
+      ["result", "page0"],
+      ["result", "page1"],
+    ],
+  );
+  assert.deepEqual(
+    batch.slice(2).map((r) => JSON.parse(r.output).receipt),
+    ["E2", "E3"],
+  );
+  assert.doesNotMatch(JSON.stringify(requests), /apps\/desk|tone|bg-old-panel|Button\.tsx/);
+  assert.equal(answer.task.budget.attempted, 3);
+  assert.match(answer.message, /补充查阅了 2 个文件/);
+  assert.doesNotMatch(answer.message, /拒绝|已停止/);
 });

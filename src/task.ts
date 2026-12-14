@@ -30,6 +30,7 @@ export type Operation = (typeof operations)[number];
 export class Task {
   readonly id = randomUUID();
   private ids = new Set<string>();
+  private pending = new Set<string>();
   private seen = new Set<string>();
   private rows: Step[] = [];
   private plans: Operation[][] = [];
@@ -70,13 +71,13 @@ export class Task {
     this.plans.push([...steps]);
   }
   begin(call: Call) {
-    if (!/^[\w-]{1,128}$/.test(call.id) || this.ids.has(call.id) || this.rows.some((r) => r.id === call.id))
-      throw new CliError("denied");
+    if (!/^[\w-]{1,128}$/.test(call.id) || this.ids.has(call.id)) throw new CliError("denied");
     if (++this.attempted > this.limit) throw new CliError("budget");
     this.ids.add(call.id);
+    this.pending.add(call.id);
   }
   record(call: Call, args: Record<string, unknown>, source: string, status: Status, result: unknown) {
-    if (!this.ids.delete(call.id) || this.rows.some((r) => r.id === call.id)) throw new CliError("denied");
+    if (!this.pending.delete(call.id)) throw new CliError("denied");
     const normalized = fingerprint(
       Object.keys(args)
         .sort()

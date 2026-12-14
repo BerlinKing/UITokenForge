@@ -6,16 +6,25 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
     async generate(req: ModelRequest, signal) {
       const messages: unknown[] = [];
       const system: string[] = [];
-      for (const m of req.messages) {
-        if (m.role === "reasoning") continue;
-        if (m.role === "system" && claude) system.push(m.content);
-        else if (m.role === "call") messages.push(claude ?
-          { role:"assistant", content:[{type:"tool_use", id:m.id, name:m.name, input:JSON.parse(m.arguments)}] } :
-          { role:"assistant", content:null, tool_calls:[{id:m.id, type:"function", function:{name:m.name, arguments:m.arguments}}] });
-        else if (m.role === "result") messages.push(claude ?
-          { role:"user", content:[{type:"tool_result", tool_use_id:m.id, content:m.output}] } :
-          { role:"tool", tool_call_id:m.id, content:m.output });
-        else messages.push(m);
+      // Preserve the provider's original group and pair every result by ID.
+      for (let index=0;index<req.messages.length;){
+        const m=req.messages[index++];
+        if (m.role==="reasoning") continue;
+        if (m.role==="system" && claude) system.push(m.content);
+        else if (m.role==="call"){
+          const calls=[m];
+          while(req.messages[index]?.role==="call") calls.push(req.messages[index++] as typeof m);
+          messages.push(claude ?
+            {role:"assistant",content:calls.map(c=>({type:"tool_use",id:c.id,name:c.name,input:JSON.parse(c.arguments)}))} :
+            {role:"assistant",content:null,tool_calls:calls.map(c=>({id:c.id,type:"function",function:{name:c.name,arguments:c.arguments}}))});
+        }else if(m.role==="result"){
+          if(!claude) messages.push({role:"tool",tool_call_id:m.id,content:m.output});
+          else {
+            const results=[m];
+            while(req.messages[index]?.role==="result") results.push(req.messages[index++] as typeof m);
+            messages.push({role:"user",content:results.map(r=>({type:"tool_result",tool_use_id:r.id,content:r.output}))});
+          }
+        }else messages.push(m);
       }
       // Flash tool turns use the non-thinking protocol tested with the public fixture.
       const flash = kind === "compatible" && endpoint === "https://api.deepseek.com/chat/completions"

@@ -1,4 +1,7 @@
-Choose tools to answer the user's actual question. Use at most one call per response.
+Choose tools to answer the user's actual question. Prefer one call per response.
+Only group independent read-only requests (map, init, files, search, references,
+read, git_status) using inputs already available. Request approvals, snippets,
+selection, planning and execution individually. Never guess another call's result.
 Do not ask for file locations before trying to locate the element. Use locate with
 its label (Save for 保存), or search and read, then trace_color. If several equally
 plausible controls remain, clarify. Never guess a path or invent handles.
@@ -37,7 +40,7 @@ If more is true, use nextPage on the original handle. If more is false or
 noNewLines is true, finish or choose a different source. Hits from read are
 controls for select, not more files to investigate.
 For read use exactly one handle from this turn and an integer page starting
-at 0, e.g. {"handle":"<returned handle>","page":0}. Never batch calls.
+at 0, e.g. {"handle":"<returned handle>","page":0}.
 When map already covers the question, finish using its receipt claims. Summarize only supported facts. A control label does not
 prove the operation succeeds. Keep unknown behavior and runtime states explicit.
 Use changes only when the user asks to compare Git revisions or review edits.
