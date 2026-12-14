@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { projectMemory } from "../../dist/memory.js";
+import { alternative } from "../../dist/adapters.js";
+import { authorize } from "../../dist/connect.js";
+
+test("sessions are project and endpoint isolated, stale after source edits and forgettable",async t=>{
+  const dir=await mkdtemp(path.join(os.tmpdir(),"sessions-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const root=path.join(dir,"one"), other=path.join(dir,"two");
+  await mkdir(root); await mkdir(other);
+  const first=await projectMemory(root,"a",dir);
+  const history=[{role:"user",content:"question"},{role:"assistant",content:"map static"}];
+  await first.save(history);
+  assert.deepEqual(await first.resume(),history);
+  for(const m of [await projectMemory(other,"a",dir),await projectMemory(root,"b",dir)]) assert.equal(await m.show(),null);
+  await writeFile(path.join(root,"app.tsx"),"export default 1");
+  await assert.rejects(first.resume(),{code:"stale"});
+  await first.clear();
+  assert.equal(await first.show(),null);
+});
+test("alternative endpoints never inherit OpenAI credentials or a mismatched binding",async()=>{
+  const env={OPENAI_API_KEY:"x",GOVERN_UI_COMPAT_URL:"https://example.invalid/v1"};
+  const options={model:"demo",allowNetwork:true,notice(){}};
+  for(const service of ["compatible","anthropic"]) await assert.rejects(authorize({...options,service},"probe",{env}),{code:"key"});
+  env.GOVERN_UI_COMPAT_KEY="someone";
+  await assert.rejects(authorize({...options,service:"compatible"},"probe",{env}),{code:"config"});
+});
+for(const kind of ["anthropic","compatible"]) test(kind+" round trip, IDs, usage and failures",async()=>{
+  const mock=async (_,opts)=>{
+    const body=JSON.parse(opts.body);
+    const claude=kind==="anthropic";
+    assert.equal(opts.redirect,"error");
+    assert.equal(claude ? body.messages.at(-1).content[0].tool_use_id : body.messages.at(-1).tool_call_id,"a");
+    return Response.json(claude ? {content:[{type:"tool_use",id:"b",name:"map",input:{}}],usage:{input_tokens:7,output_tokens:3}}:
+      {choices:[{message:{tool_calls:[{id:"b",type:"function",function:{name:"map",arguments:"{}"}}]}}],usage:{prompt_tokens:7,completion_tokens:3}});
+  };
+  const request={model:"demo",tools:[],messages:[{role:"call",id:"a",name:"changes",arguments:"{}"},{role:"result",id:"a",output:"ok"}]};
+  const provider=alternative(kind,"https://example.invalid/v1","test",mock);
+  const result=await provider.generate(request);
+  assert.equal(result.calls[0].id,"b");
+  assert.deepEqual(result.usage,{input:7,output:3});
+  await assert.rejects(provider.generate(request,AbortSignal.abort()),{code:"cancelled"});
+  await assert.rejects(alternative(kind,"https://example.invalid/v1","test",async()=>new Response("",{status:429})).generate(request),{code:"limit"});
+});

@@ -25,6 +25,7 @@ export interface Provider {
 }
 
 const errors = {
+  stale: "本地记录缺失、版本不兼容或项目已变化。请核对并开始新会话。",
   auth: "凭据无效或没有模型访问权限。",
   limit: "请求受限或额度不足，请检查账户后重试。",
   timeout: "请求超时，未自动重试。",
@@ -34,9 +35,9 @@ const errors = {
   invalid: "模型或请求参数不可用，请检查所选模型。",
   response: "没有收到完整、有效的模型响应。",
   service: "模型服务暂时不可用。",
-  config: "配置无效。当前只支持 OpenAI 官方端点，不能复用其他端点的凭据。",
+  config: "配置无效。请核对服务商、端点及凭据绑定。",
   model: "请使用 --model 或 OPENAI_MODEL 指定模型 ID。",
-  key: "缺少有效凭据。请设置 OPENAI_API_KEY 或在交互终端中隐藏输入。",
+  key: "缺少有效凭据。请设置对应服务商的环境变量或在交互终端中隐藏输入。",
   consent: "未授权外发。非交互模型请求需要显式指定 --allow-network。",
   storage: "无法保存本地设置。未将密钥写入配置文件。",
   denied: "拒绝了未注册的工具或不符合约定的参数。",

@@ -10,7 +10,8 @@ const help = `Govern UI · 本地 UI 治理工具
 
   govern-ui map [项目目录] [--scope 路径] [--recon 文件] [--previous 文件] [--json]
   govern-ui changes [项目目录] [--scope 路径] [--base 提交] [--staged] [--json]
-  govern-ui chat [--project 目录] [--model 模型ID]
+  govern-ui chat [--project 目录] [--model 模型ID] [--remember] [--resume]
+  模型命令可指定 --provider openai|anthropic|compatible
   govern-ui ask "问题" [--scope 路径] [--base 提交] [--staged] [--spec 文件 --confirmed-spec] [--recon 文件] [--at 文件.tsx:行号] [--project 目录] [--model 模型ID] [--allow-network] [--json]
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
   govern-ui --help | --version
@@ -62,13 +63,14 @@ async function main([command, ...args]: string[]) {
   const question = command === "ask" ? args.shift() : undefined;
   if (command === "ask" && (!question || question.startsWith("-"))) throw new CliError("question");
   const { values } = parseArgs({ args, options: {
+    provider: { type: "string" }, remember: {type:"boolean"}, resume: {type:"boolean"},
     scope: { type: "string" }, base: { type: "string" }, staged: { type: "boolean" },
     spec: { type: "string" }, "confirmed-spec": { type: "boolean" }, recon: { type: "string" },
     at: { type: "string" }, project: { type: "string" },
     model: { type: "string" }, "allow-network": { type: "boolean" }, json: { type: "boolean" },
   } });
   if (command !== "ask" && values.at !== undefined) throw new CliError("args");
-  if (command === "connect" && Object.keys(values).some(k => !["model","json","allow-network"].includes(k))) throw new CliError("args");
+  if (command === "connect" && Object.keys(values).some(k => !["model","json","allow-network","provider"].includes(k))) throw new CliError("args");
   const prompt = interactive && !values.json ? ask : undefined;
   if (!command) {
     console.error(`Govern UI · ${process.cwd()}\n本地调查可使用 govern-ui map 或 govern-ui changes。颜色溯源可使用 govern-ui ask "文字颜色来自哪里？"。`);
@@ -82,7 +84,7 @@ async function main([command, ...args]: string[]) {
   process.once("SIGINT", abort);
   try {
     const options = {
-      model: values.model, allowNetwork: values["allow-network"], prompt,
+      service: values.provider, model: values.model, allowNetwork: values["allow-network"], prompt,
       signal: controller.signal, notice: (message: string) => console.error(message),
     };
     const scope = { root: values.project ?? ".", scope: values.scope, base: values.base, staged: values.staged,
@@ -90,8 +92,8 @@ async function main([command, ...args]: string[]) {
     if (command === "chat") {
       if (!prompt) throw new CliError("args");
       const { chat, formatAnswer } = await import("./agent.js");
-      console.error("输入 /exit 结束，/reset 清除本次上下文。");
-      await chat({ ...options, ...scope, prompt }, result => console.log(formatAnswer(result)));
+      console.error("/exit 结束，/reset 清空，/history 查看，/undo 撤回，/save 保存，/forget 删除本地会话。");
+      await chat({ ...options, ...scope, prompt, remember:values.remember, resume:values.resume }, result => console.log(formatAnswer(result)));
       return;
     }
     if (command === "ask" && question) {

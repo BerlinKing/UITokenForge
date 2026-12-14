@@ -4,6 +4,7 @@ import { authorize, type Connection } from "./connect.js";
 import { CliError, type Message, type Provider } from "./provider.js";
 import { executeTool, parseTarget, summarizeTrace, toolDefinitions, type Trace } from "./tools.js";
 
+import { projectMemory } from "./memory.js";
 import { budgetProvider, survey, type Scope, type Observation } from "./survey.js";
 
 type Investigation = Connection & Scope & {
@@ -150,20 +151,28 @@ export function formatAnswer(result: Result) {
   return stripVTControlCharacters(lines.filter(Boolean).join("\n"));
 }
 
-export async function chat(options: Connection & Scope & { prompt: NonNullable<Connection["prompt"]> },
+export async function chat(options: Connection & Scope & { remember?:boolean; resume?:boolean; prompt: NonNullable<Connection["prompt"]> },
   display: (result: Result) => void, deps?: Parameters<typeof authorize>[2]) {
   const auth = await authorize(options, "trace", deps);
   const session = { model: auth.model, provider: budgetProvider(auth.provider, 48000) };
-  const history: Message[] = [];
+  const memory = await projectMemory(options.root,auth.url,deps?.home);
+  const history: Message[] = options.resume ? await memory.resume() : [];
+  let remember = !!options.remember;
+  const flush = async () => { if (remember) await memory.save(history); };
   while (!options.signal?.aborted) {
     const question = (await options.prompt("govern-ui › ", false, options.signal)).trim();
     if (!question || ["/exit", "/quit"].includes(question)) break;
-    if (question === "/reset") { history.length = 0; continue; }
+    if (question === "/reset") { history.length = 0; await flush(); continue; }
+    if (question === "/forget") { history.length = 0; await memory.clear(); remember=false; continue; }
+    if (question === "/history") { options.notice(stripVTControlCharacters(JSON.stringify(history))); continue; }
+    if (question === "/undo") { history.splice(-2); await flush(); continue; }
+    if (question === "/save") { remember=true; await flush(); continue; }
     const result = await askAgent({ ...options, question, session, history });
     display(result);
     const topic = result.observations?.map(o => o.tool).join(",") ?? "trace_color";
     history.push({ role: "user", content: question.replace(/\S+\.[jt]sx:\d+/gi, "[selected element]") },
       { role: "assistant", content: topic + " " + result.status });
     if (history.length > 6) history.splice(0, 2);
+    await flush();
   }
 }

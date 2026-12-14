@@ -65,3 +65,9 @@ node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scri
 使用 `govern-ui chat --project <目录>` 开始会话，输入 /reset 清空上下文或 /exit 退出。模型仅获得最近三轮问题与工具状态，仍需避免在问题中输入私有信息。一次性查询可用 `govern-ui ask "检查本次改动" --project <目录> --json --allow-network`。授权覆盖当前调查或当前对话。无进展时停止，模型服务错误最多重试一次。单次问题预算为 16000 个 Token，会话为 48000 个，按每次响应后的实际用量或估算值检查，不能作为硬性金额上限。
 
 宿主固定 --scope、--base、--staged、--recon 和 --spec 等参数。项目发现、地图、Git 增量、元素调查及 Sweep 仅向模型回传计数。recon 需要相对项目路径的元素范围文件，Sweep 需要 --spec 和 --confirmed-spec 表明本轮使用已核验的规范。缺少输入时返回 blocked。原始证据仅在本地展示，每个调查最多展示 50 条。指定 --at 时仅开放颜色追踪。
+
+## 可选会话与服务商
+
+chat 默认只在内存运行。--remember 或 /save 将最近三轮问题与任务摘要保存到用户目录 ~/.govern-ui/projects。/history 查看，/undo 撤回末轮后可重新提问，/forget 清空并移除保存的会话。--resume 仅读取当前工作树和端点的记录，源文件发生变化时需要重新调查。恢复不意味着批准写入。请勿在对话中粘贴密钥。
+
+connect、ask 和 chat 支持 --provider anthropic（ANTHROPIC_API_KEY、ANTHROPIC_MODEL）或 --provider compatible（GOVERN_UI_COMPAT_URL 为 HTTPS 基址，GOVERN_UI_COMPAT_MODEL 为模型 ID）。兼容服务可以交互输入 Key，环境变量 GOVERN_UI_COMPAT_KEY 还须将 GOVERN_UI_COMPAT_KEY_ENDPOINT 设为基址加 /chat/completions 的完整地址。OpenAI 设置和凭据不会被这些服务继承。其他端点目前不保存密钥。模型用量以输入输出 Token 为准，不推断服务商实际账单。

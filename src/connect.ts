@@ -1,3 +1,4 @@
+import { alternative } from "./adapters.js";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
@@ -20,6 +21,7 @@ interface KeyStore {
 
 export interface Connection {
   model?: string;
+  service?: string;
   allowNetwork?: boolean;
   prompt?: Prompt;
   signal?: AbortSignal;
@@ -69,21 +71,39 @@ export async function authorize(options: Connection, purpose: "probe" | "trace",
 } = {}) {
   const { prompt, notice, signal } = options;
   const file = path.join(home, ".govern-ui", "config.json");
-  const config = await load(file);
-  if (env.OPENAI_BASE_URL && env.OPENAI_BASE_URL.replace(/\/$/, "") !== endpoint) throw new CliError("config");
-  const model = options.model ?? env.OPENAI_MODEL ?? config?.model ?? (await prompt?.("OpenAI 模型 ID（留空取消） "));
+  const kind = options.service ?? "openai";
+  if (!["openai","anthropic","compatible"].includes(kind)) throw new CliError("config");
+  const config = kind==="openai" ? await load(file) : undefined;
+  let url = endpoint + "/responses";
+  let credentialEnv = env.OPENAI_API_KEY;
+  let defaultModel = env.OPENAI_MODEL;
+  if (kind==="anthropic") {
+    url = "https://api.anthropic.com/v1/messages";
+    credentialEnv = env.ANTHROPIC_API_KEY;
+    defaultModel = env.ANTHROPIC_MODEL;
+  } else if (kind==="compatible") {
+    let custom;
+    try { custom = new URL(env.GOVERN_UI_COMPAT_URL ?? ""); } catch { throw new CliError("config"); }
+    if (custom.protocol!=="https:" || custom.username || custom.password || custom.search || custom.hash) throw new CliError("config");
+    url = custom.href.replace(/\/$/,"") + "/chat/completions";
+    if (env.GOVERN_UI_COMPAT_KEY && env.GOVERN_UI_COMPAT_KEY_ENDPOINT!==url) throw new CliError("config");
+    credentialEnv = env.GOVERN_UI_COMPAT_KEY;
+    defaultModel = env.GOVERN_UI_COMPAT_MODEL;
+  }
+  if (kind==="openai" && env.OPENAI_BASE_URL && env.OPENAI_BASE_URL.replace(/\/$/, "") !== endpoint) throw new CliError("config");
+  const model = options.model ?? defaultModel ?? config?.model ?? (await prompt?.("模型 ID（留空取消） "));
   if (prompt && !model) throw new CliError("cancelled");
-  if (!validModel(model) || model === env.OPENAI_API_KEY) throw new CliError("model");
+  if (!validModel(model) || model === credentialEnv) throw new CliError("model");
 
   const disclosure = purpose === "trace"
     ? "发送问题、治理指令、工具定义和匿名证据关系。请勿在问题中包含敏感内容。不会附加源码、文件名或截图。"
     : "仅发送鉴权凭据、模型 ID、固定测试消息和空工具定义，不发送项目内容。";
-  notice(`OpenAI · ${endpoint}/responses · ${model}\n${disclosure}请求可能产生模型费用。`);
+  notice(`${kind} · ${url} · ${model}\n${disclosure}请求可能产生模型费用。`);
   const yes = async (label: string) => /^(y|yes)$/i.test((await prompt?.(label + " [y/N] ")) ?? "");
   if (!options.allowNetwork && !await yes(purpose === "trace" ? "允许本次只读调查外发？" : "允许本次连接测试？")) {
     throw new CliError(prompt ? "cancelled" : "consent");
   }
-  let key = env.OPENAI_API_KEY?.trim();
+  let key = credentialEnv?.trim();
   let credential: Config["credential"] = "environment";
   if (!key && config?.credential === "keyring") {
     credential = "keyring";
@@ -95,16 +115,17 @@ export async function authorize(options: Connection, purpose: "probe" | "trace",
   }
   if (!key && prompt) {
     credential = "session";
-    key = await prompt("OpenAI API Key（隐藏输入，留空取消） ", true);
+    key = await prompt("API Key（隐藏输入，留空取消） ", true);
     if (!key) throw new CliError("cancelled");
   }
   if (!key || !/^[!-~]+$/.test(key)) throw new CliError("key");
   const token = key;
   return {
     model,
-    provider: provider(token),
+    kind, url,
+    provider: kind==="openai" ? provider(token) : alternative(kind as "compatible"|"anthropic", url, token),
     async saveSettings() {
-      if (prompt && await yes("连接成功。保存模型设置到用户目录？")) {
+      if (kind==="openai" && prompt && await yes("连接成功。保存模型设置到用户目录？")) {
         if (credential === "session" && await yes("将本次输入的 Key 保存到系统密钥存储？已有同端点凭据将被替换。")) {
           try {
             await (await store()).setPassword(token);
@@ -120,8 +141,8 @@ export async function authorize(options: Connection, purpose: "probe" | "trace",
 }
 
 export async function connect(options: Connection, deps?: Parameters<typeof authorize>[2]) {
-  const { provider, model, saveSettings } = await authorize(options, "probe", deps);
+  const { provider, model, saveSettings, kind, url } = await authorize(options, "probe", deps);
   const usage = await probe(provider, model, options.signal);
   await saveSettings();
-  return { status: "connected", provider: "openai", endpoint, model, toolCalling: true, usage };
+  return { status: "connected", provider: kind, endpoint: kind==="openai" ? endpoint : url, model, toolCalling: true, usage };
 }
