@@ -38,11 +38,51 @@ function resolveImport(file, name, files) {
   return [base, ...extensions.flatMap(ext => [stem + ext, base + "/index" + ext])].find(f => files.has(f));
 }
 
-function inspect(file, text, files) {
+// Resolve only files already present in the source inventory. Never execute
+// project configuration, follow links, or consult external package trees.
+function aliasResolver(root) {
+  const cache = new Map();
+  async function config(dir) {
+    if (!cache.has(dir)) cache.set(dir, (async () => {
+      const file = path.posix.join(dir, "tsconfig.json");
+      try {
+        const parsed = ts.parseConfigFileTextToJson(file, await readSource(root, file));
+        const opts = parsed.config?.compilerOptions;
+        if (opts?.paths && typeof opts.paths === "object") {
+          const base = path.posix.join(dir, typeof opts.baseUrl === "string" ? opts.baseUrl : ".");
+          return Object.entries(opts.paths).sort(([a],[b]) => b.length - a.length)
+            .map(([key, targets]) => ({key, targets, base}));
+        }
+      } catch { /* A directory need not contain a tsconfig. */ }
+      return dir === "." ? [] : config(path.posix.dirname(dir));
+    })());
+    return cache.get(dir);
+  }
+  return file => config(path.posix.dirname(file));
+}
+
+function inspect(file, text, files, aliases = []) {
   const imports = [], calls = [], routes = [], gaps = [];
-  const bindings = new Map();
+  const bindings = new Map(), router = new Map();
+  const routeIds = [], interactions = [];
   function dependency(name, line) {
     if (!name.startsWith(".")) {
+      for (const {key, targets, base} of aliases) {
+        if (!Array.isArray(targets)) continue;
+        const match = key.endsWith("*") ? name.startsWith(key.slice(0,-1)) : name === key;
+        if (!match) continue;
+        for (const pattern of targets) {
+          if (typeof pattern !== "string" || path.isAbsolute(pattern)) continue;
+          const rel = pattern.replace("*", () => name.slice(key.length - 1));
+          const target = resolveImport(path.posix.join(base, "tsconfig.json"), rel, files);
+          if (target) {
+            imports.push({target, line});
+            return target;
+          }
+        }
+        gaps.push({line, reason: "alias"});
+        return;
+      }
       if (/^(@\/|~\/|#)/.test(name)) gaps.push({ line, reason: "alias" });
       return;
     }
@@ -72,6 +112,11 @@ function inspect(file, text, files) {
           !ts.isStringLiteral(node.moduleSpecifier) || node.isTypeOnly || node.importClause?.isTypeOnly) continue;
       const target = dependency(node.moduleSpecifier.text, line(node));
       const clause = node.importClause;
+      if (node.moduleSpecifier.text === "@react-router/dev/routes" && clause?.namedBindings &&
+          ts.isNamedImports(clause.namedBindings)) {
+        for (const item of clause.namedBindings.elements)
+          router.set(item.name.text, (item.propertyName ?? item.name).text);
+      }
       if (!clause || !target) continue;
       if (clause.name) bindings.set(clause.name.text, target);
       const named = clause.namedBindings;
@@ -80,6 +125,41 @@ function inspect(file, text, files) {
       } else if (named) bindings.set(named.name.text, target);
     }
     function visit(node) {
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+          (ts.isJsxElement(node.right) || ts.isJsxSelfClosingElement(node.right)) &&
+          ts.isIdentifier(node.left) && /^(?:can[A-Z]|hasPermission|isAdmin|allowed)/.test(node.left.text))
+        interactions.push({kind:"permission", line:line(node), tag:node.left.text});
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && router.has(node.expression.text)) {
+        const kind = router.get(node.expression.text);
+        if (kind === "route" || kind === "index") {
+          const source = node.arguments[kind === "index" ? 0 : 1];
+          const url = node.arguments[0];
+          if (source && ts.isStringLiteral(source) && ts.isStringLiteral(url)) {
+            const target = resolveImport(file, source.text, files);
+            routes.push({path: kind === "index" ? "/" : url.text, target, line: line(node)});
+            if (target) imports.push({target, line:line(node)});
+            else gaps.push({line:line(node), reason:"unresolved-route"});
+          } else gaps.push({line:line(node), reason:"dynamic-route"});
+        }
+      }
+      if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
+        const condition = ts.isIfStatement(node) ? node.expression : node.condition;
+        const gate = condition.getText(sf).match(/\b(?:can(?:Access|Manage|Edit|Write|Delete)\w*|isReadOnly|hasPermission|isAdmin|isOwner|isLoggedIn)\b/);
+        if (gate) interactions.push({kind:"permission", line:line(node), tag:gate[0]});
+      }
+      if (ts.isObjectLiteralExpression(node)) {
+        const field = key => node.properties.find(p => ts.isPropertyAssignment(p) &&
+          (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === key)?.initializer;
+        const id = field("id"), route = field("path");
+        if (id && route && ts.isElementAccessExpression(route) &&
+            route.argumentExpression.getText(sf) === id.getText(sf)) {
+          routes.push({path: route.getText(sf), line: line(route), symbolic: true, id: id.getText(sf)});
+        }
+      }
+      if (ts.isGetAccessorDeclaration(node) && node.name.getText(sf) === "routeId") {
+        for (const stmt of node.body?.statements ?? [])
+          if (ts.isReturnStatement(stmt) && stmt.expression) routeIds.push(stmt.expression.getText(sf));
+      }
       if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
         const arg = node.arguments[0];
         if (arg && ts.isStringLiteral(arg)) dependency(arg.text, line(node));
@@ -89,10 +169,16 @@ function inspect(file, text, files) {
         const tag = node.tagName.getText(sf);
         const target = bindings.get(tag.split(".")[0]);
         if (target) calls.push({ tag, target, line: line(node) });
+        if (/(?:dialog|modal|popover|drawer)$/i.test(tag)) interactions.push({kind:"dialog", line:line(node), tag});
+        if (/^(?:PermissionGate|RequirePermission|RoleGuard|AccessGuard)$/.test(tag))
+          interactions.push({kind:"permission", line:line(node), tag});
         for (const attr of node.attributes.properties) {
           if (!ts.isJsxAttribute(attr)) continue;
           const key = attr.name.getText(sf);
           const init = attr.initializer;
+          if (key === "onContextMenu") interactions.push({kind:"context", line:line(attr), tag});
+          if (/^(?:permission|allowedRoles|requiredRole|hasPermission)$/.test(key))
+            interactions.push({kind:"permission", line:line(attr), tag});
           if (tag === "Route" && key === "path") {
             if (init && ts.isStringLiteral(init)) {
               const element = node.attributes.properties.find(a => ts.isJsxAttribute(a) && a.name.getText(sf) === "element");
@@ -118,7 +204,7 @@ function inspect(file, text, files) {
   const definitions = (css?.definitions ?? []).map(({ name, line }) => ({ name, line }));
   const refs = css?.references ?? (text.includes("var(") ? scanAstFile(file, text).varReferences : []);
   const references = refs.map(({ name, line }) => ({ name, line }));
-  return { file, imports, calls, routes, gaps, definitions, references };
+  return { file, imports, calls, routes, gaps, definitions, references, routeIds, interactions };
 }
 
 export function reachable(roots, graph) {
@@ -168,6 +254,7 @@ export function sourceGraph(sources, previous) {
 
 async function mapSources(root, scope, files, gaps) {
   const nodes = new Map();
+  const aliases = aliasResolver(root);
   const pending = new Set([...files].filter(f => inScope(f, scope)).sort());
   for (const file of pending) {
     let text;
@@ -177,7 +264,7 @@ async function mapSources(root, scope, files, gaps) {
       gaps.push({ file, reason: "unreadable-or-oversize" });
       continue;
     }
-    const node = inspect(file, text, files);
+    const node = inspect(file, text, files, await aliases(file));
     nodes.set(file, node);
     for (const { target } of node.imports) pending.add(target);
   }
@@ -204,26 +291,53 @@ export async function productMap(repository, options = {}) {
   }
   const modules = detectModules(inventory).modules.map(m => m.paths[0].replace(/\/\*\*$/, ""))
     .filter(dir => [...nodes.keys()].some(f => inScope(f, dir)));
+  const auxiliaryFile = file => /(?:^|\/)(?:tooling|e2e|fixtures|__tests__|__mocks__|stories)(?:\/|$)|\.(?:fixture|test|spec|stories)\./.test(file);
   const routeTargets = new Set();
+  const controllers = new Map();
+  const directoryKey = (file,id) => JSON.stringify([path.posix.dirname(file),id]);
+  for (const node of nodes.values()) for (const id of node.routeIds) {
+    if (!/\.[jt]sx$/i.test(node.file) || auxiliaryFile(node.file)) continue;
+    const key = directoryKey(node.file,id);
+    controllers.set(key, controllers.has(key) ? null : node);
+  }
+  const registered = new Set();
   for (const node of nodes.values()) {
-    for (const route of node.routes) if (route.target) routeTargets.add(route.target);
+    if (auxiliaryFile(node.file)) continue;
+    for (const route of node.routes) {
+      if (route.symbolic) {
+        const controller = controllers.get(directoryKey(node.file,route.id));
+        if (controller) {
+          const local = controller.calls.filter(c => inScope(c.target, path.posix.dirname(node.file)));
+          route.target = local.length === 1 ? local[0].target : controller.file;
+          route.controller = controller.file;
+          registered.add(path.posix.dirname(node.file));
+        } else node.gaps.push({line:route.line, reason:"unresolved-route"});
+      }
+      if (route.target) routeTargets.add(route.target);
+    }
   }
   const entries = [...nodes.values()].map(node => {
-    const { file, routes, calls, imports, definitions, variableLinks } = node;
+    const { file, calls, imports, definitions, variableLinks } = node;
+    const auxiliary = auxiliaryFile(file);
+    const routes = auxiliary ? [] : node.routes;
     for (const gap of node.gaps) gaps.push({ file, ...gap });
     const consumers = [...(reverse.get(file) ?? [])].sort();
-    const pageCandidate = routeTargets.has(file) || /(?:^|\/)(?:pages\/.*|page|index)\.[jt]sx$/i.test(file);
-    return { file, pageCandidate, routes, calls, imports, definitions, variableLinks, consumers, gaps: node.gaps, elements: elements.get(file) ?? [],
+    const inRegistration = registered.has(path.posix.dirname(file));
+    const conventional = /(?:^|\/)(?:pages\/(?:[^/]+\/)*[^/]+|page)\.[jt]sx$/i.test(file)
+      && !/(?:^|\/)(?:components|hooks|utils|services)\/.*\.[jt]sx$/i.test(file);
+    const pageCandidate = !auxiliary && inScope(file, scope) &&
+      (routeTargets.has(file) || (!inRegistration && conventional));
+    return { file, pageCandidate, routes, calls, interactions: auxiliary ? [] : node.interactions, imports, definitions, variableLinks, consumers, gaps: node.gaps, elements: elements.get(file) ?? [],
       role: inScope(file, scope) ? "scope" : "dependency",
       evidence: routes.length || calls.length || imports.length || elements.has(file) ? "source" : "directory" };
   }).sort((a,b) => a.file.localeCompare(b.file));
   if (!entries.length) gaps.push({ file: scope, reason: "no-supported-sources" });
-  const limitations = ["相对导入为源码证据，同名变量关联和页面目录均为候选，未验证运行时状态"];
+  const limitations = ["已解析的相对导入和 paths 别名为静态线索。符号路由、同名变量和目录候选仍需核对，未验证运行时状态"];
   if (scope !== ".") limitations.push("仅含指定范围及其依赖，未枚举外部调用者");
   const result = {
     schema: "governui.map/1", project: sha(root), scope, modules, entries, gaps, limitations,
     summary: { files: entries.length, pages: entries.filter(e => e.pageCandidate).length,
-      routes: entries.reduce((n,e) => n + e.routes.length, 0), shared: entries.filter(e => e.consumers.length > 1).length,
+      routes: entries.reduce((n,e) => n + (e.role === "scope" ? e.routes.length : 0), 0), shared: entries.filter(e => e.consumers.length > 1).length,
       runtimeVerified: 0 },
   };
   if (options.previous) {

@@ -77,6 +77,21 @@ export class Workspace {
     const { file, line } = await this.lookup(handle);
     return parseTarget(file + ":" + line);
   }
+  async listDirectory(relative: string, page: number) {
+    const file = relative === "." ? this.scope : path.join(this.scope, safeScope(relative));
+    const full = await this.resolve(file);
+    if (!(await lstat(full)).isDirectory()) throw new CliError("location");
+    const items = (await readdir(full, { withFileTypes: true }))
+      .filter(
+        (e) =>
+          !ignore.test(e.name) &&
+          !/[\\\x00-\x1f]/.test(e.name) &&
+          (e.isDirectory() || (e.isFile() && code.test(e.name))),
+      )
+      .map((e) => ({ name: e.name, directory: e.isDirectory() }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { items: items.slice(page * 40, (page + 1) * 40), more: items.length > (page + 1) * 40 };
+  }
   async search(query: string, page: number, mode: "files" | "search" | "references" | "locate") {
     const rows: Hit[] = [];
     const queue = [this.scope];

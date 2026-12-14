@@ -6,6 +6,7 @@ import type { Observation } from "./survey.js";
 type Entry = {
   file: string;
   pageCandidate?: boolean;
+  registration?: { file: string; line: number; path: string };
   calls?: { tag: string; target: string; line: number }[];
   reason?: string;
   line?: number;
@@ -28,7 +29,8 @@ function inspect(file: string, text: string, handle: string): Source {
     dynamic: string[] = [];
   const states: Source["states"] = [];
   function state(n: ts.Node, clue: string) {
-    if (states.length < 8) states.push({ line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, clue });
+    if (states.length < 8)
+      states.push({ line: sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1, clue });
   }
   let conditional = false;
   function visit(n: ts.Node) {
@@ -50,17 +52,30 @@ function inspect(file: string, text: string, handle: string): Source {
         const key = prop.name.getText(sf);
         const value = prop.initializer;
         if (key === "onContextMenu") state(prop, tag + " 声明右键菜单事件，需核对菜单项及可用条件");
-        if (["disabled", "aria-disabled", "aria-busy", "open"].includes(key) && value &&
-            ts.isJsxExpression(value) && value.expression && ts.isIdentifier(value.expression)) {
+        if (
+          ["disabled", "aria-disabled", "aria-busy", "open"].includes(key) &&
+          value &&
+          ts.isJsxExpression(value) &&
+          value.expression &&
+          ts.isIdentifier(value.expression)
+        ) {
           state(prop, tag + " 的 " + key + " 由 " + value.expression.text + " 控制");
         }
       }
       const parent = ts.isJsxOpeningElement(n) ? n.parent.parent : n.parent;
-      if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-          ts.isIdentifier(parent.left)) {
+      if (
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+        ts.isIdentifier(parent.left)
+      ) {
         const guard = parent.left.text;
-        state(n, guard + " 为真时渲染 " + tag +
-          (/^(can[A-Z]|hasPermission|isAdmin|allowed)/.test(guard) ? "，可能涉及权限，需按角色验证" : ""));
+        state(
+          n,
+          guard +
+            " 为真时渲染 " +
+            tag +
+            (/^(can[A-Z]|hasPermission|isAdmin|allowed)/.test(guard) ? "，可能涉及权限，需按角色验证" : ""),
+        );
       }
       const style = props.find((a) => a.name.getText(sf) === "className")?.initializer;
       if (
@@ -158,6 +173,15 @@ export async function describePages(ws: Workspace, row: Observation) {
         page.file +
         "  " +
         [
+          entry.registration
+            ? "路由线索 " +
+              entry.registration.path +
+              "（" +
+              path.join(ws.scope, entry.registration.file) +
+              ":" +
+              entry.registration.line +
+              "）"
+            : "",
           calls.length ? "调用 " + calls.join("、") : "",
           page.backgrounds.length ? "可见背景类 " + page.backgrounds.join("、") : "",
           page.dynamic.length ? "样式类随 " + page.dynamic.join("、") + " 变化" : "",
@@ -178,15 +202,21 @@ export async function describePages(ws: Workspace, row: Observation) {
       groups.set(dir, files);
     }
     for (const [dir, files] of [...groups].slice(0, 60)) {
-      lines.push("• " + dir + "/  " + files.slice(0, 12).join("、") +
-        (files.length > 12 ? " 等 " + files.length + " 个" : ""));
+      lines.push(
+        "• " +
+          dir +
+          "/  " +
+          files.slice(0, 12).join("、") +
+          (files.length > 12 ? " 等 " + files.length + " 个" : ""),
+      );
     }
     if (groups.size > 60) lines.push("另有 " + (groups.size - 60) + " 个目录未列出。");
     lines.push("可用 --scope 指定子目录继续调查。");
   }
   const controls = [];
   const design = new Set<string>();
-  if (cache.size) lines.push("\n组件与交互");
+  if ([...cache.values()].some((s) => s.controls.length || (links.get(s.file)?.size ?? 0) > 1))
+    lines.push("\n组件与交互");
   for (const source of cache.values()) {
     const count = links.get(source.file)?.size ?? 0;
     if (count > 1) lines.push(count + " 个页面复用 " + source.file + "，调整共享样式时应一起检查。");
@@ -233,8 +263,7 @@ export async function describePages(ws: Workspace, row: Observation) {
   if (design.size) lines.push("\n设计意图（推测）", ...design);
   lines.push("\n待验证");
   for (const source of cache.values()) {
-    for (const { line, clue } of source.states)
-      lines.push("• " + source.file + ":" + line + "  " + clue);
+    for (const { line, clue } of source.states) lines.push("• " + source.file + ":" + line + "  " + clue);
   }
   if (
     [...cache.values()].some((src) =>
@@ -259,19 +288,44 @@ export async function describePages(ws: Workspace, row: Observation) {
   }
   if (row.counts.gaps)
     lines.push(
-      "仍有 " + row.counts.gaps + " 处静态分析缺口，不能判定全覆盖。" +
+      "仍有 " +
+        row.counts.gaps +
+        " 处静态分析缺口，不能判定全覆盖。" +
         (row.counts.gaps > 5 ? "仅列出前 5 处。" : ""),
     );
   row.message = [
     "找到 " + row.counts.pages + " 个候选页面，" + row.counts.shared + " 个共享依赖。",
-    ...(pages.length ? ["\n页面与模块" + (remaining.length ? "（已展开 " + pages.length + " 个）" : "")] : []),
+    ...(pages.length
+      ? ["\n页面与模块" + (remaining.length ? "（已展开 " + pages.length + " 个）" : "")]
+      : []),
     ...lines,
     "以上为源码线索，尚未在浏览器验证交互和状态。",
   ].join("\n");
+  if (row.interactions) {
+    const labels = { dialog: "弹窗与浮层", context: "右键事件", permission: "权限与登录条件" };
+    row.status = "partial";
+    row.message = [
+      ...(row.includeOverview ? [row.message, ""] : []),
+      "交互状态专项调查（静态线索，尚未在浏览器验证）",
+      ...row.interactions.flatMap(({ kind, count, samples }) => [
+        "\n" +
+          labels[kind] +
+          " · " +
+          count +
+          " 处" +
+          (count > samples.length ? "，列出前 " + samples.length + " 处" : ""),
+        ...samples.map((hit) => "• " + path.join(ws.scope, hit.file) + ":" + hit.line + "  " + hit.tag),
+        ...(!count ? ["未匹配到静态线索，仍需核查动态入口。"] : []),
+      ]),
+      "需检查弹窗触发和关闭、右键是否仅阻止默认操作，以及角色与只读条件。计数不代表可达功能数。",
+      "仍有 " + row.counts.gaps + " 处静态分析缺口，不能判定全覆盖。",
+    ].join("\n");
+  }
   row.evidence.push(...cache.values());
   return {
     pages,
     uninspectedPages: remaining.length,
+    interactionCounts: row.interactions?.map(({ kind, count }) => ({ kind, count })),
     controls: controls.slice(0, 16),
     inspectedSources: [...cache.values()].map((src) => src.handle),
     controlsOmitted: Math.max(0, controls.length - 16),

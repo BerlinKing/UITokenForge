@@ -7,14 +7,17 @@ import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js
 import { recall, explain, facts, redactSnippet } from "./context.js";
 import { Task, fingerprint, operations, type Call, type Operation } from "./task.js";
 import { describePages } from "./product.js";
-import { Workspace } from "./workspace.js";
+import { SourceReview, sourceTools } from "./source.js";
+import { Workspace, safeScope } from "./workspace.js";
 import { registry, domains, type Args } from "./registry.js";
 import { projectMemory, type Selection } from "./memory.js";
 import { budgetProvider, type Scope, type Observation } from "./survey.js";
 
+const sourcePermission = Symbol("session-only source permission");
 type Investigation = Connection &
   Scope & {
     history?: Message[];
+    [sourcePermission]?: { root: string; scope: string; endpoint: string };
     session?: { model: string; provider: Provider };
     root: string;
     question: string;
@@ -42,7 +45,7 @@ type Result = {
 const schema = "governui.ask/1";
 const clarify = "请指定唯一的 JSX/TSX 元素位置，例如 packages/ui/Button.tsx:4。";
 
-async function loadInstructions(domain: "trace-color" | "runtime") {
+async function loadInstructions(domain: "trace-color" | "runtime" | "source") {
   const files = ["system", domain];
   return (
     await Promise.all(
@@ -108,7 +111,7 @@ function complete(trace: Trace, focus?: Focus, warning?: string): Result {
 async function investigate(
   options: Investigation,
   model: string,
-  provider: Provider,
+  provider: ReturnType<typeof budgetProvider>,
   signal: AbortSignal,
   question: string,
   initial?: string,
@@ -124,10 +127,21 @@ async function investigate(
     ws.scope === "." && options.approve && !/只读|禁止修改|不要改|read.only/i.test(question)
       ? options.execute
       : undefined;
-  let tools = registry(!!initial);
+  const grant = options[sourcePermission];
+  if (
+    grant &&
+    (ws.root !== grant.root ||
+      ws.scope !== grant.scope ||
+      options.endpoint !== grant.endpoint ||
+      initial ||
+      options.execute)
+  )
+    throw new CliError("denied");
+  const review = grant ? new SourceReview(ws) : undefined;
+  let tools = review ? sourceTools() : registry(!!initial);
   let proposal;
 
-  const instruction = await loadInstructions(initial ? "trace-color" : "runtime");
+  const instruction = await loadInstructions(review ? "source" : initial ? "trace-color" : "runtime");
   const previous = recall(options.history ?? [], question);
   const messages: Message[] = [
     {
@@ -138,12 +152,14 @@ async function investigate(
             "\nThe operator requested " +
             action +
             ". The execute tool appears only after an eligible preview or asset investigation."
-          : instruction + (options.selection && !initial
+          : instruction +
+            (options.selection && !initial
               ? '\nA previously traced Token is selected. For its consumers pass {"token":"current"}.'
               : ""),
     },
-    ...previous.map((m) => m.role === "assistant"
-      ? { ...m, content: JSON.stringify({ previousToolsAndStatus: m.content }) } : m),
+    ...previous.map((m) =>
+      m.role === "assistant" ? { ...m, content: JSON.stringify({ previousToolsAndStatus: m.content }) } : m,
+    ),
     { role: "user", content: question },
   ];
   let target = initial ? parseTarget(initial) : undefined;
@@ -178,7 +194,7 @@ async function investigate(
     let readLines = 0;
     const message = observations
       .map((o) => {
-        if (o.tool === "map") return o.message;
+        if (o.tool === "map" || o.tool === "list_directory") return o.message;
         if (o.tool === "init" && o.status !== "blocked") {
           const info = o.evidence[0] as { mechanisms: string[]; definitions: string[]; tokens: string[] };
           return (
@@ -192,7 +208,9 @@ async function investigate(
             "），共发现 " +
             o.counts.tokens +
             " 个颜色 Token，尚未确认设计规范。" +
-            (info.mechanisms.length ? "\n主题切换线索 " + info.mechanisms.join("、") : "\n未识别到主题切换机制。") +
+            (info.mechanisms.length
+              ? "\n主题切换线索 " + info.mechanisms.join("、")
+              : "\n未识别到主题切换机制。") +
             (info.definitions.length ? "\n定义文件 " + info.definitions.join("、") : "") +
             (info.tokens.length ? "\n候选示例 " + info.tokens.join("、") : "")
           );
@@ -204,8 +222,14 @@ async function investigate(
           return "当前目录不是 Git 仓库根目录，无法判断代码变更。";
         if (o.tool === "consumers") {
           const rows = o.evidence.map((item) => {
-            const e = item as { file?: string; line?: number; reason?: string; selector?: string;
-              property?: string; call?: { file: string; line: number; tag: string } };
+            const e = item as {
+              file?: string;
+              line?: number;
+              reason?: string;
+              selector?: string;
+              property?: string;
+              call?: { file: string; line: number; tag: string };
+            };
             const at = (e.file ?? "项目范围") + (e.line ? ":" + e.line : "");
             if (e.reason) return "• 待核查 " + at + "（" + e.reason + "）";
             const caller = e.call ? e.call.file + ":" + e.call.line + " → " + e.call.tag + " → " : "";
@@ -213,14 +237,21 @@ async function investigate(
           });
           return [
             o.message,
-            "找到 " + o.counts.definitions + " 处定义、" + o.counts.usages + " 条静态引用路径，" +
-              o.counts.gaps + " 处缺口。尚未验证运行时状态。",
+            "找到 " +
+              o.counts.definitions +
+              " 处定义、" +
+              o.counts.usages +
+              " 条静态引用路径，" +
+              o.counts.gaps +
+              " 处缺口。尚未验证运行时状态。",
             ...rows,
             o.omitted ? "另有 " + o.omitted + " 项未展示。" : "",
-          ].filter(Boolean).join("\n");
+          ]
+            .filter(Boolean)
+            .join("\n");
         }
         if (trace && ["locate", "select"].includes(o.tool)) return "";
-        if (o.tool === "read") {
+        if (o.tool === "read" || o.tool === "read_file") {
           for (const hit of o.evidence) readFiles.add((hit as { file: string }).file);
           readLines += o.evidence.length;
           return "";
@@ -248,7 +279,11 @@ async function investigate(
       .filter(Boolean)
       .join("\n");
     const readSummary = readFiles.size
-      ? (observations.some((o) => o.tool === "map") ? "补充查阅了 " : "查阅了 ") + readFiles.size + " 个文件，共 " + readLines + " 行。"
+      ? (observations.some((o) => o.tool === "map") ? "补充查阅了 " : "查阅了 ") +
+        readFiles.size +
+        " 个文件，共 " +
+        readLines +
+        " 行。"
       : "";
     return {
       schema,
@@ -277,13 +312,26 @@ async function investigate(
   });
   const pending: { call: Call; args: Args }[] = [];
   let groupProgress = false;
+  let citationRetry = false;
+  let rangeRetry = false;
   for (let round = 0; round <= task.limit; round++) {
     signal.throwIfAborted();
     if (!pending.length) {
       let reply;
+      const summarizing =
+        !!review &&
+        observations.some((o) => o.tool === "read_file" && o.counts.lines) &&
+        (citationRetry || round >= limit - 1 || provider.spent >= (options.maxTokens ?? 16000) * 0.5);
       try {
+        const input: Message[] = [...messages];
+        if (summarizing)
+          input.push({
+            role: "user",
+            content:
+              "Summarize the available evidence now. Use [E2:4] format with actual read_file receipt IDs and lines, state unresolved gaps.",
+          });
         reply = await provider.generate(
-          { model, messages: [...messages], tools: tools.definitions() },
+          { model, messages: input, tools: summarizing ? [] : tools.definitions() },
           signal,
         );
       } catch (e) {
@@ -292,6 +340,7 @@ async function investigate(
         throw e;
       }
       signal.throwIfAborted();
+      if (summarizing && reply.calls.length) return finish("", "总结阶段未接受新的工具调用。");
       if (!reply.calls.length) {
         if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED") {
           // A follow-up can elicit a paraphrase of the previous status. Ask
@@ -299,12 +348,31 @@ async function investigate(
           if (previous.length && !action && !initial && round === 0 && limit > 1) {
             messages[0] = {
               role: "system",
-              content: instruction +
+              content:
+                instruction +
                 "\nYour prior reply had no tool result for this turn. Call a read-only tool for the latest question or return UNSUPPORTED.",
             };
             continue;
           }
           throw new CliError("tools");
+        }
+        if (review && observations.length) {
+          const prose = await review.render(reply.text);
+          if (prose) {
+            const result = finish();
+            result.message = stripVTControlCharacters("源码分析（引用位置已核对，未验证运行时）\n" + prose);
+            return result;
+          }
+          if (!citationRetry && round < limit) {
+            citationRetry = true;
+            messages.push({
+              role: "user",
+              content:
+                "Use read_file and cite only returned lines as [E2:4]. Omit raw file paths. Recheck the receipt IDs.",
+            });
+            continue;
+          }
+          return finish("", "源码引用未通过校验，仅展示本地调查记录。");
         }
         return finish(reply.text);
       }
@@ -332,12 +400,33 @@ async function investigate(
           const known = tools.definitions().find((tool) => tool.name === call.name);
           return rejectCall(known ? known.name + " 的参数不符合要求。" : "模型请求的工具在当前阶段不可用。");
         }
+        if (call.name === "list_directory" && args.directory !== ".") safeScope(String(args.directory));
+        if (call.name === "read_file") {
+          if (Number(args.end) < Number(args.start)) {
+            if (review && !grouped && !rangeRetry) {
+              rangeRetry = true;
+              const feedback = {
+                error: "end must be greater than or equal to start. Retry with a fresh ID.",
+              };
+              task.record(call, args, fingerprint(feedback), "partial", feedback);
+              messages.push(...(reply.reasoning ?? []), call, {
+                role: "result",
+                id: call.id,
+                output: JSON.stringify(feedback),
+              });
+              break;
+            }
+            return rejectCall("读取结束行不能小于开始行。");
+          }
+          args.end = Math.min(Number(args.end), Number(args.start) + 39);
+        }
         if (typeof args.handle === "string" && !ws.hasHandle(args.handle))
           return rejectCall(grouped ? invalidGroup : call.name + " 引用了本轮未返回的源码位置。");
         if (typeof args.query === "string" && !args.query.trim() && call.name !== "files")
           return rejectCall(grouped ? invalidGroup : call.name + " 缺少有效的搜索内容。");
         pending.push({ call, args });
       }
+      if (!pending.length) continue;
       messages.push(...(reply.reasoning ?? []), ...reply.calls);
     }
     const { call, args } = pending.shift()!;
@@ -345,7 +434,9 @@ async function investigate(
     if (name !== "read") options.notice("正在执行 " + name + "…");
     let result: Observation | undefined;
     let summary: Record<string, unknown> = {};
-    if (name === "plan") {
+    if (review) {
+      ({ result, summary } = await review.inspect(name, args));
+    } else if (name === "plan") {
       const aliases = new Map<string, Operation>([
         ["trace_color", "inspect"],
         ["map", "consumers"],
@@ -429,7 +520,9 @@ async function investigate(
         result = {
           tool: name,
           status: inv.gaps.length || !count ? "partial" : "static",
-          message: token + (count ? " 仍有引用，建议保留，不能直接删除。" : " 未找到静态引用，仍需核查公共契约与实景。"),
+          message:
+            token +
+            (count ? " 仍有引用，建议保留，不能直接删除。" : " 未找到静态引用，仍需核查公共契约与实景。"),
           counts: { usages: count, definitions: reverse.definitions.length, gaps: inv.gaps.length },
           evidence: rows.slice(0, 50),
           omitted: Math.max(0, rows.length - 50),
@@ -482,11 +575,11 @@ async function investigate(
       try {
         if (ws.scope !== "." && ["changes", "sweep", "recon"].includes(name)) throw new CliError("denied");
         const scoped = ws.scope !== ".";
-        result = (await domain(
-          scoped ? await ws.resolve(ws.scope) : ws.root,
-          name,
-          scoped ? { scope: "." } : options,
-        )) as Observation;
+        result = (await domain(scoped ? await ws.resolve(ws.scope) : ws.root, name, {
+          ...(scoped ? { scope: "." } : options),
+          interactions: /弹窗|右键|权限|浮层|context menu|permission|dialog/i.test(question),
+          includeOverview: /梳理|理解产品|产品结构|页面结构|overview/i.test(question),
+        })) as Observation;
         if (name === "map" && result.status !== "blocked") summary = await describePages(ws, result);
       } catch {
         signal.throwIfAborted();
@@ -599,6 +692,15 @@ async function investigate(
       result ?? { tool: name, counts: {}, message: "", status: "static", evidence: [], omitted: 0 },
       name === "trace_color" ? trace : undefined,
     );
+    if (review && result) {
+      review.record(evidence, result);
+      if (name === "read_file") {
+        const lines = summary.lines as { line: number; text: string; truncated: boolean }[];
+        summary.lines = lines.map(
+          (l) => "[" + evidence + ":" + l.line + "] " + l.text + (l.truncated ? "…" : ""),
+        );
+      }
+    }
     receipts.set(evidence, claims);
     summary.claims = Object.keys(claims);
     if (name === "trace_color" && trace && summary.evidence) {
@@ -639,7 +741,9 @@ export async function askAgent(
 ): Promise<Result> {
   if (options.signal?.aborted) throw new CliError("cancelled");
   const input = questionText(options.question);
-  const mentions = [...input.matchAll(/[^\s，。？！、"'`<>]+\.[jt]sx:\d+/gi)];
+  const mentions = options[sourcePermission]
+    ? []
+    : [...input.matchAll(/[^\s，。？！、"'`<>]+\.[jt]sx:\d+/gi)];
   const inline = mentions.length === 1 ? mentions[0][0] : undefined;
   const at = options.at ?? inline;
   if (!at && mentions.length > 1) return { schema, status: "needs-location", message: clarify };
@@ -699,9 +803,16 @@ export async function chat(
   const history: Message[] = options.resume ? await memory.resume() : [];
   let selection = options.resume ? await memory.selection() : undefined;
   let remember = !!options.remember;
+  let grant: Investigation[typeof sourcePermission];
+  const sourceHistory: Message[] = [];
+  const revoke = () => {
+    grant = undefined;
+    sourceHistory.length = 0;
+  };
   let scopes = new Set<string>();
   const decisions = new Map<string, { choice: string; reason: string }>();
   const clearDecisions = () => {
+    revoke();
     scopes.clear();
     decisions.clear();
     selection = undefined;
@@ -709,7 +820,8 @@ export async function chat(
   const flush = async () => {
     if (remember) await memory.save(history, selection);
   };
-  const help = "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/usage 查看用量，/exit 退出。";
+  const help =
+    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
   const ready = stripVTControlCharacters(`只读会话已启动，当前项目为 ${options.root}。等待你的下一条指令。
 ${help}`);
   options.notice(ready);
@@ -722,11 +834,41 @@ ${help}`);
         question,
       )
     ) {
-      options.notice(ready);
+      options.notice(ready + (grant ? "\n当前已授权源码外发。" : "\n当前为匿名调查。"));
       continue;
     }
     if (/^(?:cd\s+|npm\s+run\s+build\b|node\s+\S*dist\/cli\.js\b)/.test(question)) {
       options.notice("已在 Govern UI 会话中，请直接输入问题。要运行终端命令，请先输入 /exit。");
+      continue;
+    }
+    if (question === "/source") {
+      revoke();
+      const ws = await Workspace.open(
+        options.root,
+        options.scope,
+        options.signal ?? new AbortController().signal,
+      ).catch(() => undefined);
+      if (!ws) {
+        options.notice("无法核对项目或目录，未开启源码外发。");
+        continue;
+      }
+      const notice = stripVTControlCharacters(
+        "只读源码调查会将 " +
+          (await ws.resolve(ws.scope)) +
+          " 内的相对路径、检索位置和源码片段发送到 " +
+          auth.url +
+          "（" +
+          auth.model +
+          "）。敏感信息过滤不能保证无遗漏。仅限本会话，/revoke 撤销。输入 yes 授权 ",
+      );
+      if ((await options.prompt(notice, false, options.signal)) === "yes")
+        grant = { root: ws.root, scope: ws.scope, endpoint: auth.url };
+      options.notice(grant ? "已开启只读源码调查，执行功能停用。" : "未开启源码外发。");
+      continue;
+    }
+    if (question === "/revoke") {
+      revoke();
+      options.notice("已撤销源码外发，恢复匿名调查。");
       continue;
     }
     if (question === "/reset") {
@@ -748,6 +890,10 @@ ${help}`);
     }
     if (question === "/history") {
       options.notice(stripVTControlCharacters(JSON.stringify(history)));
+      continue;
+    }
+    if (question === "/undo" && grant) {
+      sourceHistory.splice(-2);
       continue;
     }
     if (question === "/undo") {
@@ -802,7 +948,8 @@ ${help}`);
         execute: request?.[1],
         question: request?.[2] ?? question,
         session,
-        history,
+        [sourcePermission]: grant,
+        history: grant ? sourceHistory : history,
         decisions,
         scopes,
         selection,
@@ -811,8 +958,20 @@ ${help}`);
     } catch (error) {
       if (
         error instanceof CliError &&
-        ["denied", "stale", "location", "question", "budget", "timeout", "network",
-          "limit", "response", "service", "invalid", "auth"].includes(error.code)
+        [
+          "denied",
+          "stale",
+          "location",
+          "question",
+          "budget",
+          "timeout",
+          "network",
+          "limit",
+          "response",
+          "service",
+          "invalid",
+          "auth",
+        ].includes(error.code)
       ) {
         options.notice(error.message + " 本轮已停止，可以继续提问。");
         continue;
@@ -835,6 +994,21 @@ ${help}`);
         : undefined;
     }
     display(result);
+    if (grant) {
+      if (result.observations?.some((o) => o.tool === "read_file")) {
+        sourceHistory.push(
+          { role: "user", content: question },
+          {
+            role: "assistant",
+            content:
+              "Prior static analysis only. Re-read sources for current citations. " +
+              result.message.slice(0, 1000),
+          },
+        );
+        if (sourceHistory.length > 4) sourceHistory.splice(0, 2);
+      }
+      continue;
+    }
     if (result.status === "unsupported" || result.status === "needs-location") continue;
     const topic = [
       ...new Set([

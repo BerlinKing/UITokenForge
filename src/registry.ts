@@ -1,6 +1,6 @@
 import { CliError, type ModelRequest } from "./provider.js";
 import type { Call } from "./task.js";
-type Fields = Record<string, "text" | "page" | readonly string[]>;
+type Fields = Record<string, "text" | "line" | "page" | readonly string[]>;
 type Entry = {
   definition: ModelRequest["tools"][number];
   fields: Fields;
@@ -21,11 +21,13 @@ export class Registry {
     const properties = Object.fromEntries(
       Object.entries(fields).map(([key, type]) => [
         key,
-        type === "page"
-          ? { type: "integer", minimum: 0, maximum: 100 }
-          : type === "text"
-            ? { type: "string" }
-            : { type: "string", enum: type },
+        type === "line"
+          ? { type: "integer", minimum: 1, maximum: 200000 }
+          : type === "page"
+            ? { type: "integer", minimum: 0, maximum: 100 }
+            : type === "text"
+              ? { type: "string" }
+              : { type: "string", enum: type },
       ]),
     );
     this.entries.set(name, {
@@ -54,7 +56,17 @@ export class Registry {
   canGroup(name: string, scope: string) {
     if (this.entries.get(name)?.effect !== "read") return false;
     return (
-      ["map", "init", "read", "files", "search", "references", "git_status"].includes(name) ||
+      [
+        "map",
+        "init",
+        "read",
+        "read_file",
+        "list_directory",
+        "files",
+        "search",
+        "references",
+        "git_status",
+      ].includes(name) ||
       (scope === "." && ["changes", "recon", "sweep"].includes(name))
     );
   }
@@ -82,12 +94,14 @@ export class Registry {
       const v = args[key];
       if (
         !Object.hasOwn(args, key) ||
-        (type === "page"
-          ? typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > 100
-          : typeof v !== "string" ||
-            v.length > 256 ||
-            /[\x00-\x1f]/.test(v) ||
-            (type !== "text" && !type.includes(v)))
+        (type === "line"
+          ? typeof v !== "number" || !Number.isSafeInteger(v) || v < 1 || v > 200000
+          : type === "page"
+            ? typeof v !== "number" || !Number.isSafeInteger(v) || v < 0 || v > 100
+            : typeof v !== "string" ||
+              v.length > 256 ||
+              /[\x00-\x1f]/.test(v) ||
+              (type !== "text" && !type.includes(v)))
       )
         throw new CliError("denied");
     }

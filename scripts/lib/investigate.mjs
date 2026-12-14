@@ -34,8 +34,12 @@ export async function investigate(repository, tool, options = {}) {
   }
   if (tool === "map") {
     const r = await productMap(root, { scope });
+    const byTarget = new Map();
+    for (const entry of r.entries) for (const route of entry.routes) {
+      if (route.target) byTarget.set(route.target, {file:entry.file, line:route.line, path:route.path});
+    }
     const entries = r.entries.map(({ file, pageCandidate, calls, consumers, routes }) => ({
-      file, pageCandidate, calls: calls.slice(0, 10), consumers: consumers.slice(0, 20), routes: routes.slice(0, 10),
+      file, pageCandidate, registration: byTarget.get(file), calls: calls.slice(0, 10), consumers: consumers.slice(0, 20), routes: routes.slice(0, 10),
     }));
     // Reserve space for page handles even when a large project has many gaps.
     const pages = entries.filter(e => e.pageCandidate);
@@ -44,6 +48,15 @@ export async function investigate(repository, tool, options = {}) {
       r.gaps.length ? "partial" : "static");
     // Preserve the full local index separately from the bounded evidence sample.
     report.pageIndex = pages.map(e => e.file);
+    if (options.interactions) {
+      report.includeOverview = options.includeOverview;
+      const signals = r.entries.filter(e => e.role === "scope").flatMap(e =>
+        e.interactions.map(hit => ({file:e.file, ...hit})));
+      report.interactions = ["dialog", "context", "permission"].map(kind => {
+        const hits = signals.filter(h => h.kind === kind);
+        return {kind, count:hits.length, samples:hits.slice(0, 5)};
+      });
+    }
     return report;
   }
   if (tool === "recon") {

@@ -50,6 +50,8 @@ try {
   const installed = path.join(prefix, "node_modules/ui-token-forge");
   for (const rel of [
     "prompts/runtime.md",
+    "prompts/source.md",
+    "dist/source.js",
     "scripts/lib/autonomy.mjs",
     "scripts/lib/static-site.mjs",
     "prompts/system.md",

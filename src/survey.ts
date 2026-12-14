@@ -24,6 +24,12 @@ export type Observation = {
   evidence: unknown[];
   omitted: number;
   pageIndex?: string[];
+  includeOverview?: boolean;
+  interactions?: {
+    kind: "dialog" | "context" | "permission";
+    count: number;
+    samples: { file: string; line: number; tag: string }[];
+  }[];
 };
 export function budgetProvider(provider: Provider, budget = 16000, retry = true, maxUSD?: number) {
   if (!Number.isSafeInteger(budget) || budget < 1) throw new CliError("args");

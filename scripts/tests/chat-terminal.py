@@ -26,7 +26,7 @@ CASES = [
 ERRORS = re.compile(r'拒绝|已停止|调查上限|未收到|无法识别|未给出有效|没有可核查|未执行|无法读取|\{"|\bF[0-9a-f]{18}\b')
 
 
-def read_turn(fd):
+def read_turn(fd, consent=False):
     deadline = time.monotonic() + 80
     raw = b""
     while time.monotonic() < deadline:
@@ -37,6 +37,13 @@ def read_turn(fd):
             break
         raw += data
         text = re.sub(r"\x1b\[[0-9;]*[a-zA-Z]", "", raw.decode(errors="replace"))
+        if consent and "输入 yes 授权" in text:
+            if ENDPOINT not in text or str((ROOT / "scripts/tests/fixtures/agent").resolve()) not in text:
+                raise RuntimeError("unexpected source scope")
+            os.write(fd, b"yes\n")
+            raw = b""
+            consent = False
+            continue
         if "其他输入拒绝" in text:
             raise RuntimeError("unexpected snippet request, no consent granted")
         if text.rstrip().endswith("govern-ui ›"):
@@ -45,7 +52,7 @@ def read_turn(fd):
 
 
 def run(home):
-    if sys.argv[1:] != ["--live"] or os.getenv("GOVERN_UI_COMPAT_KEY_ENDPOINT") != ENDPOINT:
+    if sys.argv[1:] not in (["--live"], ["--live", "--source-fixture"]) or os.getenv("GOVERN_UI_COMPAT_KEY_ENDPOINT") != ENDPOINT:
         sys.exit("Requires --live and a DeepSeek-bound GOVERN_UI_COMPAT_KEY_ENDPOINT")
     env = dict(HOME=home, PATH=os.environ["PATH"], TERM="dumb", LANG="en_US.UTF-8",
                GOVERN_UI_COMPAT_KEY=os.environ["GOVERN_UI_COMPAT_KEY"],
@@ -62,9 +69,17 @@ def run(home):
     try:
         read_turn(master)
         failures = []
-        for i, (question, expected) in enumerate(CASES, 1):
+        cases = CASES
+        if "--source-fixture" in sys.argv:
+            cases = [
+                ("/source", ["已开启只读源码调查"]),
+                ("请阅读页面与组件源码，简述按钮用途、交互状态和设计意图。", ["源码分析", "Button.tsx:", "Save"]),
+                ("/revoke", ["已撤销源码外发"]),
+                ("/status", ["当前为匿名调查"]),
+            ]
+        for i, (question, expected) in enumerate(cases, 1):
             os.write(master, (question + "\n").encode())
-            answer = read_turn(master).removeprefix(question).strip()
+            answer = read_turn(master, consent=question == "/source").removeprefix(question).strip()
             if ERRORS.search(answer) or any(part not in answer for part in expected):
                 failures.append(i)
             print("case", i, "failed" if i in failures else "passed", flush=True)

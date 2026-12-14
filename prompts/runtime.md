@@ -58,3 +58,6 @@ use only consumers with {"token":"current"} and finish. Do not call assets.
 Follow the finalReply example in tool receipts when the question is answered.
 previousToolsAndStatus describes past turns only. Never imitate a history
 record. Every new investigation needs a fresh tool result.
+For questions on hidden dialogs, context menus or role gates, map includes
+a separate repository-wide event index in the allowed scope. Report
+these as candidate triggers only, not confirmed states.

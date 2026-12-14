@@ -32,8 +32,8 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
       const request = {
         ...(flash ? { thinking: { type: "disabled" } } : {}),
         model: req.model, messages, max_tokens: 1024, system: system.length ? system.join("\n") : undefined,
-        tools:req.tools.map(t => claude ? {name:t.name, description:t.description, input_schema:t.parameters} : {type:"function",function:t}),
-        tool_choice: claude ? {type:req.forceTool ? "tool" : "auto", name:req.forceTool, disable_parallel_tool_use:true} :
+        tools:req.tools.length ? req.tools.map(t => claude ? {name:t.name, description:t.description, input_schema:t.parameters} : {type:"function",function:t}) : undefined,
+        tool_choice: !req.tools.length ? undefined : claude ? {type:req.forceTool ? "tool" : "auto", name:req.forceTool, disable_parallel_tool_use:true} :
           req.forceTool ? {type:"function",function:{name:req.forceTool}} : "auto",
       };
       const controller = new AbortController();
