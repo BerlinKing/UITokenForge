@@ -21,6 +21,8 @@ type Investigation = Connection & Scope & {
   maxSteps?:number;
   selection?:Selection;
   endpoint?:string;
+  decisions?: Map<string,{choice:string;reason:string}>;
+  scopes?:Set<string>;
 };
 type Focus = "source" | "cascade" | "theme";
 type Result = {
@@ -134,16 +136,24 @@ async function investigate(options: Investigation, model: string, provider: Prov
       task.plan(steps);
       options.notice("计划 "+steps.join(" → "));
       summary={steps};
-    }else if(name==="consumers"){
+    }else if(name==="consumers"||name==="preview"){
       const token=args.token==="current"?selection?.token:String(args.token);
       if(ws.scope!=="."||!token||!/^--[\w-]+$/.test(token)||
-        (token!==selection?.token&&!question.includes(token)))return need("请指定可反查的 Token 和完整项目范围。");
+        (token!==selection?.token&&!question.match(/--[\w-]+/g)?.includes(token)))return need("请指定可反查的 Token 和完整项目范围。");
       if(token===selection?.token && selection && !trace){
         const selected=parseTarget(selection.at);
         await ws.resolve(selected.scope);
         const check=await executeTool("trace_color",JSON.stringify({property:"color"}),ws.root,selected,signal,ws.scope);
         if(fingerprint(check.evidence)!==selection.digest) return need("原有样式已变化，请重新定位元素。");
       }
+      if(name==="preview"){
+        const {propose}=await import(new URL("../scripts/lib/autonomy.mjs",import.meta.url).href);
+        try{
+          const proposal=await propose(ws.root,token,options);
+          result=proposal.observation;
+          for(const card of proposal.p.analysis.cards) options.scopes?.add(card.scope);
+        }catch{result={tool:name,status:"blocked",message:"请核对规范、入口或项目版本。",counts:{},evidence:[],omitted:0};}
+      }else{
       const lib=await import(new URL("../scripts/lib/coverage.mjs",import.meta.url).href);
       const inv=await lib.inventory(ws.root);
       const reverse=lib.trace(inv,token);
@@ -153,7 +163,7 @@ async function investigate(options: Investigation, model: string, provider: Prov
         message:token+(count?" 仍有引用，保留。":" 未找到静态引用，仍需核查公共契约与实景。"),
         counts:{usages:count,definitions:reverse.definitions.length,gaps:inv.gaps.length},
         evidence:rows.slice(0,50),omitted:Math.max(0,rows.length-50)};
-    }else if(name==="snippet"){
+    }}else if(name==="snippet"){
       const {hits}=await ws.lines(String(args.handle),0);
       const snippet=redactSnippet(hits.map(h=>h.part));
       const allowed=options.prompt && options.endpoint && await options.prompt(stripVTControlCharacters(
@@ -328,7 +338,7 @@ ${help}`);
     }
     let result: Result;
     try {
-      result = await askAgent({ ...options, question, session, history,selection,endpoint:auth.url });
+      result = await askAgent({ ...options, question, session, history,decisions,scopes,selection,endpoint:auth.url });
     } catch (error) {
       if (!(error instanceof CliError) || error.code !== "tools") throw error;
       options.notice("本轮未收到符合要求的工具调用，无法给出调查结论。请换个问法。\n" + help);

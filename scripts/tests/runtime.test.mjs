@@ -122,3 +122,32 @@ test("snippet is opt-in for a specific endpoint and a rejection sends no source"
   assert.doesNotMatch(JSON.stringify(requests),/className|Button.tsx/);
   assert.equal(JSON.parse(requests[2].messages.at(-1).output).denied,true);
 });
+
+test("A3 full preview binds both callers, flags dynamic line, rejects narrow scope",async()=>{
+ const preview=call("preview",{token:"--color-action"});
+ const options={question:"治理 --color-action"};
+ const result=await run([preview,end()],options);
+ const view=result.observations[0];
+ assert.equal(view.counts.functions,2);
+ assert.equal(view.counts.red,66);
+ assert.equal(view.counts.yellow,2);
+ assert.equal(view.counts.files,0);
+ assert.ok(view.evidence.some(e=>e.file==="apps/settings/Page.tsx"&&e.line===3));
+ assert.equal((await run([preview],{...options,scope:"packages"})).status,"needs-location");
+ await assert.rejects(run([call("preview",{token:"--color-action",approved:true})],options));
+});
+
+import {propose,authorizePlan} from "../lib/autonomy.mjs";
+test("A3 approval binds source, exact offsets, reviewed exemptions and immutable plan",async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),"preview-"));
+ t.after(()=>rm(dir,{recursive:true}));
+ const css=":root{--old:red;--new:red} button{color:var(--old)}";
+ await writeFile(path.join(dir,"index.html"),'<link rel="stylesheet" href="/app.css"><button>Save</button>');
+ await writeFile(path.join(dir,"app.css"),css);
+ const plan=await propose(dir,"--old",{question:"迁移 --old 到 --new",url:"http://localhost:3000/"});
+ assert.deepEqual(plan.p.blocks,[]);
+ assert.equal(plan.p.files[0].edits[0].offset,css.lastIndexOf("--old"));
+ assert.equal(await authorizePlan(dir,plan),false);
+ assert.equal(await authorizePlan(dir,plan,async()=>false),false);
+ assert.equal(await authorizePlan(dir,plan,async()=>{await writeFile(path.join(dir,"app.css"),css+" ");return true}),false);
+});

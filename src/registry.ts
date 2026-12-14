@@ -43,6 +43,7 @@ export function registry(pinned:boolean){
   const property=["color","background-color","border-color"];
   r.add("trace_color","Trace the selected element's CSS property. Without an explicit selection first locate or select a control.",{property});
   if(pinned)return r;
+  r.add("preview","Draft a local coverage matrix and exact migration preview for a user-named CSS variable or current.",{token:"text"},"proposal");
   r.add("consumers","Reverse lookup for a CSS variable from the question or use current for the traced Token.",{token:"text"});
   r.add("plan","Propose or revise steps as a comma-separated list of locate,inspect,compare,consumers,preview,verify,recover,deliver.",{steps:"text"},"proposal");
   r.add("snippet","Request a redacted window only when summaries are insufficient. Requires the user's separate local approval.",{handle:"text"});
