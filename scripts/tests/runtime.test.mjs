@@ -425,3 +425,95 @@ test("Product follow-up renders local JSX evidence even when the model stops aft
   assert.equal(pages[0].components[0], controls[0].handle);
   assert.equal(controls[0].callers, 2);
 });
+
+test("Interactive map keeps evidence after an invalid follow-up, without running or echoing rejected calls", async () => {
+  const map = call("map");
+  const cases = [
+    [
+      { text: "", calls: [...call("init").calls, ...call("read", { handle: "private", page: 0 }).calls] },
+      /多个工具/,
+    ],
+    [call("read", { handle: "private" }), /read 的参数/],
+    [call("read", { handle: "private", page: 0 }), /源码位置/],
+    [call("private"), /当前阶段不可用/],
+    [call("init", {}, "map"), /编号重复/],
+    [call("execute", { action: "apply", approved: true }), /当前阶段不可用/],
+  ];
+  for (const [bad, reason] of cases) {
+    const notices = [];
+    const r = await run([map, bad], {
+      prompt: async () => assert.fail("unexpected prompt"),
+      notice: (s) => notices.push(s),
+    });
+    assert.equal(r.status, "partial");
+    assert.match(r.message, /Save/);
+    assert.match(r.message, reason);
+    assert.match(r.task.reason, reason);
+    assert.deepEqual(
+      r.task.steps.map((s) => s.tool),
+      ["map"],
+    );
+    assert.deepEqual(notices, ["正在执行 map…"]);
+    assert.doesNotMatch(r.message, /private|approved/);
+  }
+});
+
+test("DeepSeek-compatible chat survives parallel requests after map and a denied first call", async (t) => {
+  const { chat } = await import("../../dist/agent.js");
+  const { alternative } = await import("../../dist/adapters.js");
+  const home = await mkdtemp(path.join(tmpdir(), "chat-denial-"));
+  t.after(() => rm(home, { recursive: true }));
+  const questions = [
+    "帮我理解这个产品，梳理页面、模块、功能、交互状态和设计意图。",
+    "继续",
+    "调查主题",
+    "/exit",
+  ];
+  const step = (id, name) => ({ id, type: "function", function: { name, arguments: "{}" } });
+  const responses = [
+    [step("one", "map")],
+    [step("two", "init"), step("three", "map")],
+    [step("four", "shell")],
+    [step("five", "init")],
+    [],
+  ];
+  const results = [],
+    notices = [],
+    requests = [];
+  const provider = alternative(
+    "compatible",
+    "https://api.deepseek.com/chat/completions",
+    "fake",
+    async (_, options) => {
+      requests.push(JSON.parse(options.body));
+      const tool_calls = responses.shift();
+      return Response.json({
+        choices: [{ message: { content: tool_calls.length ? null : "DONE", tool_calls } }],
+        usage: { prompt_tokens: 100, completion_tokens: 10 },
+      });
+    },
+  );
+  await chat(
+    {
+      root,
+      model: "deepseek-flash",
+      allowNetwork: true,
+      prompt: async () => questions.shift(),
+      notice: (s) => notices.push(s),
+    },
+    (r) => results.push(r),
+    {
+      home,
+      env: { OPENAI_API_KEY: "fake" },
+      provider: () => provider,
+    },
+  );
+  assert.equal(requests.length, 5);
+  assert.equal(requests[1].messages.at(-1).tool_call_id, "one");
+  assert.doesNotMatch(JSON.stringify(requests.slice(2)), /"shell"|"three"/);
+  assert.equal(results.length, 2);
+  assert.match(results[0].message, /多个工具/);
+  assert.match(results[0].message, /Save/);
+  assert.equal(results[1].observations[0].tool, "init");
+  assert.ok(notices.some((s) => s.includes("可以继续提问")));
+});

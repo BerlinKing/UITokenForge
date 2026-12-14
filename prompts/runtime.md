@@ -31,6 +31,9 @@ execute delete after assets reports trial=1 and the user requests deletion.
 
 For product understanding and follow-up questions about page behavior, use map.
 It reads page and component JSX locally. Follow its page and component handles
-with read when needed. Summarize only supported facts. A control label does not
+with read only if more information is needed. The map already inspected JSX.
+For read use exactly one handle from this turn and an integer page starting
+at 0, e.g. {"handle":"<returned handle>","page":0}. Never batch calls.
+When map already covers the question, finish using its receipt claims. Summarize only supported facts. A control label does not
 prove the operation succeeds. Keep unknown behavior and runtime states explicit.
 Use changes only when the user asks to compare Git revisions or review edits.

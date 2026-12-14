@@ -60,6 +60,9 @@ export class Workspace {
     const text = await this.text(file);
     return { text, handle: this.remember(file, 1, fingerprint(text)) };
   }
+  hasHandle(handle: string) {
+    return this.handles.has(handle);
+  }
   async lookup(handle: string) {
     const hit = this.handles.get(handle);
     if (!hit) throw new CliError("denied");

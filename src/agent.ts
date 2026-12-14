@@ -221,6 +221,11 @@ async function investigate(
       ),
     };
   };
+  // Reject the whole call before dispatch. Never echo untrusted names, IDs or arguments.
+  const rejectCall = (reason: string): Result => {
+    if (!options.prompt || !(observations.length || trace)) throw new CliError("denied");
+    return finish("", reason + " 已停止本轮，以下结果仅来自已完成的工具。");
+  };
   const need = (reason: string): Result => ({
     schema,
     status: "needs-location",
@@ -243,11 +248,27 @@ async function investigate(
       if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED") throw new CliError("tools");
       return finish(reply.text);
     }
-    if (reply.calls.length !== 1) throw new CliError("denied");
+    if (reply.calls.length !== 1) return rejectCall("模型同时请求了多个工具，本次请求均未执行。");
     if (round === limit) return finish("", "已达到任务预算。");
     const call = reply.calls[0];
-    task.begin(call);
-    const args = tools.parse(call);
+    try {
+      task.begin(call);
+    } catch (error) {
+      if (!(error instanceof CliError) || error.code !== "denied") throw error;
+      return rejectCall("工具调用编号重复或格式无效。");
+    }
+    let args;
+    try {
+      args = tools.parse(call);
+    } catch (error) {
+      if (!(error instanceof CliError) || error.code !== "denied") throw error;
+      const known = tools.definitions().find((tool) => tool.name === call.name);
+      return rejectCall(known ? known.name + " 的参数不符合要求。" : "模型请求的工具在当前阶段不可用。");
+    }
+    if (typeof args.handle === "string" && !ws.hasHandle(args.handle))
+      return rejectCall(call.name + " 引用了本轮未返回的源码位置。");
+    if (typeof args.query === "string" && !args.query.trim() && call.name !== "files")
+      return rejectCall(call.name + " 缺少有效的搜索内容。");
     const name = call.name;
     options.notice("正在执行 " + name + "…");
     let result: Observation | undefined;
@@ -665,6 +686,10 @@ ${help}`);
         endpoint: auth.url,
       });
     } catch (error) {
+      if (error instanceof CliError && ["denied", "stale", "location"].includes(error.code)) {
+        options.notice(error.message + " 本轮已停止，可以继续提问。");
+        continue;
+      }
       if (!(error instanceof CliError) || error.code !== "tools") throw error;
       options.notice("本轮未收到符合要求的工具调用，无法给出调查结论。请换个问法。\n" + help);
       continue;
