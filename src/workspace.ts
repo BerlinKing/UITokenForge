@@ -22,6 +22,9 @@ export function safeScope(value = ".") {
 }
 type Hit = { file: string; line: number; part: string; handle: string; role: string };
 export class Workspace {
+  // Handles identify a project, file, line and content version. Keep read
+  // coverage local to this task and separate from consented snippet previews.
+  private readLines = new Set<string>();
   private handles = new Map<string, { file: string; line: number; version: string }>();
   private constructor(
     readonly root: string,
@@ -170,6 +173,12 @@ export class Workspace {
       more: start + pageSize < all.length,
       skipped: 0,
     };
+  }
+  async readWindow(handle: string, page: number) {
+    const window = await this.lines(handle, page);
+    const hits = window.hits.filter((hit) => !this.readLines.has(hit.handle));
+    for (const hit of hits) this.readLines.add(hit.handle);
+    return { ...window, hits };
   }
   async gitStatus() {
     const args = [

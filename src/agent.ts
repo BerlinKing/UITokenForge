@@ -146,6 +146,7 @@ async function investigate(
   const observations: Observation[] = [];
   let trace: Trace | undefined;
   let selection = options.selection;
+  let redirectedRead = false;
   const finish = (text = "", warning?: string): Result => {
     const blocked = observations.some((o) => o.status === "blocked");
     const partial = warning || observations.some((o) => o.status === "partial");
@@ -167,6 +168,8 @@ async function investigate(
             : (answer?.status ?? (observations.length ? "static" : "unsupported"));
     const narrative = trace && focus ? "" : explain(text, receipts);
     const product = observations.some((o) => o.tool === "map" && o.status !== "blocked");
+    const readFiles = new Set<string>();
+    let readLines = 0;
     const message = observations
       .map((o) => {
         if (o.tool === "map") return o.message;
@@ -188,7 +191,12 @@ async function investigate(
           o.evidence.some((e) => (e as { reason?: string }).reason === "expected-git-root")
         )
           return "当前目录不是 Git 仓库根目录，无法判断代码变更。";
-        if (product && ["read", "locate", "files", "select", "search", "references"].includes(o.tool)) {
+        if (product && o.tool === "read") {
+          for (const hit of o.evidence) readFiles.add((hit as { file: string }).file);
+          readLines += o.evidence.length;
+          return "";
+        }
+        if (product && ["locate", "files", "select", "search", "references"].includes(o.tool)) {
           const locations = o.evidence.map((e) => {
             const hit = e as { file: string; line: number };
             return hit.file + ":" + hit.line;
@@ -208,7 +216,11 @@ async function investigate(
           .filter(Boolean)
           .join("\n");
       })
+      .filter(Boolean)
       .join("\n");
+    const readSummary = readFiles.size
+      ? "补充查阅了 " + readFiles.size + " 个文件，共 " + readLines + " 行。"
+      : "";
     return {
       schema,
       ...answer,
@@ -216,8 +228,9 @@ async function investigate(
       observations,
       task: task.snapshot(status, warning),
       message: stripVTControlCharacters(
-        [narrative, answer?.message, message, answer ? undefined : warning].filter(Boolean).join("\n") ||
-          "当前工具不支持该请求。",
+        [narrative, answer?.message, message, readSummary, answer ? undefined : warning]
+          .filter(Boolean)
+          .join("\n") || "当前工具不支持该请求。",
       ),
     };
   };
@@ -270,7 +283,7 @@ async function investigate(
     if (typeof args.query === "string" && !args.query.trim() && call.name !== "files")
       return rejectCall(call.name + " 缺少有效的搜索内容。");
     const name = call.name;
-    options.notice("正在执行 " + name + "…");
+    if (name !== "read") options.notice("正在执行 " + name + "…");
     let result: Observation | undefined;
     let summary: Record<string, unknown> = {};
     if (name === "plan") {
@@ -441,14 +454,36 @@ async function investigate(
       summary = { selected: true };
     } else {
       if (!["files", "search", "references", "locate", "read"].includes(name)) throw new CliError("denied");
-      const { hits, more, skipped } =
+      const window =
         name === "read"
-          ? await ws.lines(String(args.handle), Number(args.page))
+          ? await ws.readWindow(String(args.handle), Number(args.page))
           : await ws.search(
               String(args.query),
               Number(args.page),
               name as "files" | "search" | "references" | "locate",
             );
+      const { hits, more, skipped } = window;
+      if (name === "read" && !hits.length) {
+        // One opportunity to change direction. Do not repeat evidence or
+        // spend the whole budget following aliases of the same window.
+        const feedback = {
+          noNewLines: true,
+          more,
+          nextPage: more ? Number(args.page) + 1 : null,
+          next: more ? "advance_page" : "finish_or_change_source",
+        };
+        task.record(call, args, fingerprint(feedback), "partial", feedback);
+        if (redirectedRead || (!observations.length && !trace))
+          return finish("", "没有新增源码证据，已停止重复读取。");
+        redirectedRead = true;
+        messages.push(...(reply.reasoning ?? []), call, {
+          role: "result",
+          id: call.id,
+          output: JSON.stringify(feedback),
+        });
+        continue;
+      }
+      if (name === "read") options.notice("正在执行 read…");
       result = {
         tool: name,
         status: more || skipped || !hits.length ? "partial" : "static",
@@ -457,7 +492,17 @@ async function investigate(
         evidence: hits,
         omitted: more ? 1 : 0,
       };
-      summary = { hits: hits.map(({ handle, role }) => ({ handle, role })), more };
+      summary =
+        name === "read"
+          ? {
+              // Only controls need a new handle (for select). Page through the
+              // original handle instead of suggesting every line as a new source.
+              hits: hits.filter((h) => h.role === "control").map(({ handle, role }) => ({ handle, role })),
+              lines: hits.length,
+              more,
+              nextPage: more ? Number(args.page) + 1 : null,
+            }
+          : { hits: hits.map(({ handle, role }) => ({ handle, role })), more };
       if (name === "locate") {
         target = undefined;
         if (hits.length === 1 && !more && !skipped) target = await ws.target(hits[0].handle);

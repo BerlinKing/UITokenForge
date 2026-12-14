@@ -124,7 +124,12 @@ export async function describePages(ws: Workspace, row: Observation) {
       if (!links.has(source.file)) links.set(source.file, new Set());
       links.get(source.file)!.add(page.file);
     }
-    pages.push({ handle: page.handle, components });
+    pages.push({
+      handle: page.handle,
+      components,
+      conditional: page.conditional,
+      dynamicStyle: !!page.dynamic.length,
+    });
     lines.push(
       "• " +
         page.file +
@@ -140,6 +145,8 @@ export async function describePages(ws: Workspace, row: Observation) {
     );
   }
   const controls = [];
+  const design = new Set<string>();
+  if (cache.size) lines.push("\n组件与交互");
   for (const source of cache.values()) {
     const count = links.get(source.file)?.size ?? 0;
     if (count > 1) lines.push(count + " 个页面复用 " + source.file + "，调整共享样式时应一起检查。");
@@ -171,7 +178,9 @@ export async function describePages(ws: Workspace, row: Observation) {
           (binding ? "。" + binding : ""),
       );
       if (c.tag === "button" && c.classes.split(/\s+/).includes("primary"))
-        lines.push("  从 primary 类名推测，该按钮用于突出主要操作。实际视觉层级还需核对页面。");
+        design.add(
+          "从 primary 类名推测，「" + (c.label || "未命名") + "」按钮用于突出主要操作，实际视觉层级待确认。",
+        );
       controls.push({
         handle: source.handle,
         kind: c.tag,
@@ -181,6 +190,14 @@ export async function describePages(ws: Workspace, row: Observation) {
       });
     }
   }
+  if (design.size) lines.push("\n设计意图（推测）", ...design);
+  lines.push("\n待验证");
+  if (
+    [...cache.values()].some((src) =>
+      src.controls.some((c) => c.tag === "button" && !c.bindings.includes("onClick")),
+    )
+  )
+    lines.push("需要确认按钮触发什么操作，以及加载、禁用、成功和失败时的反馈。");
   for (const gap of entries.filter((e) => e.reason).slice(0, 5)) {
     lines.push(
       "• " +
@@ -199,9 +216,16 @@ export async function describePages(ws: Workspace, row: Observation) {
   if (row.counts.gaps > 5) lines.push("共有 " + row.counts.gaps + " 处静态分析缺口，仅列出前 5 处。");
   row.message = [
     "找到 " + row.counts.pages + " 个候选页面，" + row.counts.shared + " 个共享依赖。",
+    ...(pages.length ? ["\n页面与模块"] : []),
     ...lines,
     "以上为源码线索，尚未在浏览器验证交互和状态。",
   ].join("\n");
   row.evidence.push(...cache.values());
-  return { pages, controls: controls.slice(0, 16) };
+  return {
+    pages,
+    controls: controls.slice(0, 16),
+    inspectedSources: [...cache.values()].map((src) => src.handle),
+    controlsOmitted: Math.max(0, controls.length - 16),
+    runtimeVerified: false,
+  };
 }

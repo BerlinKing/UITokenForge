@@ -30,8 +30,12 @@ Use assets for retirement questions with the user's exact name. Only request
 execute delete after assets reports trial=1 and the user requests deletion.
 
 For product understanding and follow-up questions about page behavior, use map.
-It reads page and component JSX locally. Follow its page and component handles
-with read only if more information is needed. The map already inspected JSX.
+Map has already parsed the JSX in inspectedSources. For page structure,
+event bindings and design intent summarize these facts directly. Do
+not read every listed handle. Use read only for a specific unresolved question.
+If more is true, use nextPage on the original handle. If more is false or
+noNewLines is true, finish or choose a different source. Hits from read are
+controls for select, not more files to investigate.
 For read use exactly one handle from this turn and an integer page starting
 at 0, e.g. {"handle":"<returned handle>","page":0}. Never batch calls.
 When map already covers the question, finish using its receipt claims. Summarize only supported facts. A control label does not

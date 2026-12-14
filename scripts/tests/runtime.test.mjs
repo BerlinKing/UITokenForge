@@ -517,3 +517,74 @@ test("DeepSeek-compatible chat survives parallel requests after map and a denied
   assert.equal(results[1].observations[0].tool, "init");
   assert.ok(notices.some((s) => s.includes("可以继续提问")));
 });
+
+test("Product investigation suppresses alias reads, redirects once and keeps the useful answer", async () => {
+  const ws = await Workspace.open(root, ".", new AbortController().signal);
+  const desk = await ws.source("apps/desk/Page.tsx");
+  const aliases = (await ws.lines(desk.handle, 0)).hits;
+  const notices = [],
+    requests = [];
+  const replies = [
+    call("map"),
+    ...aliases.map((h, i) => call("read", { handle: h.handle, page: 0 }, "read" + i)),
+  ];
+  const r = await run([], {
+    question: "帮我理解这个产品，梳理页面、模块、功能、交互状态和设计意图。",
+    notice: (s) => notices.push(s),
+    session: {
+      model: "offline",
+      provider: {
+        async generate(req) {
+          requests.push(req);
+          return replies.shift() ?? assert.fail("Repeated aliases should have stopped");
+        },
+      },
+    },
+  });
+  assert.equal(requests.length, 4);
+  const output = (i) => JSON.parse(requests[i].messages.at(-1).output);
+  assert.equal(output(1).inspectedSources.length, 3);
+  assert.ok(output(1).pages.some((p) => p.dynamicStyle));
+  assert.equal(output(2).more, false);
+  assert.deepEqual(output(2).hits, []);
+  assert.equal(output(3).noNewLines, true);
+  assert.deepEqual(
+    r.observations.map((o) => o.tool),
+    ["map", "read"],
+  );
+  assert.equal(notices.filter((n) => n.includes("read")).length, 1);
+  assert.match(r.message, /Save/);
+  assert.match(r.message, /设计意图（推测）/);
+  assert.match(r.message, /停止重复读取/);
+  assert.doesNotMatch(r.message, /查阅位置|调查上限/);
+  assert.doesNotMatch(JSON.stringify(requests), /apps\/desk|tone|bg-old-panel|Button\.tsx/);
+});
+
+test("Overlapping reads only report new lines, preserving pagination, snippet access and source invalidation", async (t) => {
+  const dir = await mkdtemp(path.join(tmpdir(), "windows-"));
+  t.after(() => rm(dir, { recursive: true }));
+  const file = "view.tsx";
+  const source = Array.from({ length: 30 }, (_, i) => "const value" + i + " = " + i + ";").join("\n");
+  await writeFile(path.join(dir, file), source);
+  const ws = await Workspace.open(dir, ".", new AbortController().signal);
+  const { handle } = await ws.source(file);
+  const first = await ws.readWindow(handle, 0);
+  assert.equal(first.hits.length, 12);
+  assert.equal(first.more, true);
+  const shifted = await ws.readWindow(first.hits[7].handle, 0);
+  assert.deepEqual(
+    shifted.hits.map((h) => h.line),
+    [13, 14, 15],
+  );
+  const next = await ws.readWindow(handle, 1);
+  assert.deepEqual(
+    next.hits.map((h) => h.line),
+    [16, 17, 18, 19, 20, 21, 22, 23, 24],
+  );
+  assert.equal((await ws.readWindow(handle, 2)).more, false);
+  assert.equal((await ws.lines(handle, 0)).hits.length, 12);
+  assert.equal((await ws.readWindow(handle, 0)).hits.length, 0);
+  await writeFile(path.join(dir, file), source + " ");
+  await assert.rejects(ws.readWindow(handle, 0), { code: "stale" });
+  assert.equal((await ws.readWindow((await ws.source(file)).handle, 0)).hits.length, 12);
+});
