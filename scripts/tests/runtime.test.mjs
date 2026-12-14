@@ -73,3 +73,52 @@ test("R15 R16 scope, stale handles, symlinks, redaction, duplicate labels and pa
   await assert.rejects(run([call("map",{write:true})]),{code:"denied"});
   await assert.rejects(run([call("read",{handle:"../a",page:0})]),{code:"denied"});
 });
+test("AC24-25 revises plans across six useful steps and rejects invented citations", async()=>{
+  const r=await run([call("plan",{steps:"locate,inspect"}),locate,color,
+    call("plan",{steps:"consumers,compare,deliver"},"revise"),call("consumers",{token:"current"}),call("map"),
+    end('{"claims":["E5.retain","E6.gaps"]}')]);
+  assert.equal(r.task.plans.length,3);
+  assert.equal(r.task.steps.length,6);
+  assert.match(r.message,/不能直接删除/);
+  assert.match(r.message,/dynamic-class/);
+  const bad=await run([call("map"),end('{"claims":["E5.verified"],"answer":"fake"}')]);
+  assert.doesNotMatch(bad.message,/fake/);
+  assert.match(bad.message,/仅展示工具/);
+});
+test("AC28 repeated tool with different parameters continues, budget and stalls stop",async()=>{
+  const q=(v,id)=>call("search",{query:v,page:0},id);
+  const r=await run([q("Save","one"),q("Button","two"),q("Button","three")]);
+  assert.equal(r.observations.length,2);
+  assert.match(r.message,/无新进展/);
+  const limited=await run([q("Save","one"),q("Button","two")],{maxSteps:1});
+  assert.equal(limited.task.steps.length,1);
+  assert.match(limited.message,/预算/);
+});
+test("AC25 long chat rechecks a prior selection without leaking source",async t=>{
+  const {chat}=await import("../../dist/agent.js");
+  const home=await mkdtemp(path.join(tmpdir(),"conversation-"));
+  t.after(()=>rm(home,{recursive:true,force:true}));
+  const questions=["保存按钮的文字颜色来自哪里","主题","入口","页面","约定","这个 Token 能删除吗","/exit"];
+  const results=[], requests=[];
+  const model=replay([locate,color,end('{"focus":"source","evidence":[1]}'),
+    ...["init","map","map","init"].flatMap(k=>[call(k),end()]),call("consumers",{token:"current"}),end()]);
+  await chat({root,model:"test",allowNetwork:true,prompt:async()=>questions.shift(),notice(){}},r=>results.push(r),{
+    home,env:{OPENAI_API_KEY:"fake"},provider:()=>({generate(req){requests.push(req);return model.generate(req)}})});
+  assert.equal(results.at(-1).observations[0].counts.usages,2);
+  assert.match(JSON.stringify(requests.at(-1)),/保存按钮/);
+  assert.doesNotMatch(JSON.stringify(requests),/Button.tsx|\.button.primary|action|#5144/);
+});
+test("snippet is opt-in for a specific endpoint and a rejection sends no source",async()=>{
+  const requests=[];
+  const provider={async generate(req){
+    requests.push(req);
+    if(requests.length===1)return locate;
+    if(requests.length===2)return call("snippet",{handle:JSON.parse(req.messages.at(-1).output).hits[0].handle});
+    return end();
+  }};
+  let prompt="";
+  await run([],{endpoint:"https://test.invalid",session:{model:"test",provider},prompt:async s=>{prompt=s;return "no"}});
+  assert.match(prompt,/test.invalid/);
+  assert.doesNotMatch(JSON.stringify(requests),/className|Button.tsx/);
+  assert.equal(JSON.parse(requests[2].messages.at(-1).output).denied,true);
+});

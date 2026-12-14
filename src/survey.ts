@@ -25,7 +25,7 @@ export function budgetProvider(provider: Provider, budget = 16000, retry = true)
           if (reply.usage && [reply.usage.input,reply.usage.output].every(n=>Number.isSafeInteger(n) && n>=0)) {
             input+=reply.usage.input;
             output+=reply.usage.output;
-          } else estimated+=Math.ceil(JSON.stringify([req, reply]).length / 2);
+          } else estimated+=Math.ceil(Buffer.byteLength(JSON.stringify([req, reply])) / 3);
           spent=input+output+estimated;
           return reply;
         } catch (e) {

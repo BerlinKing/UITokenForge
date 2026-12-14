@@ -73,7 +73,7 @@ async function main([command, ...args]: string[]) {
   const question = command === "ask" ? args.shift() : undefined;
   if (command === "ask" && (!question || question.startsWith("-"))) throw new CliError("question");
   const { values } = parseArgs({ args, options: {
-    provider: { type: "string" }, remember: {type:"boolean"}, resume: {type:"boolean"},
+    "max-steps": {type:"string"}, provider: { type: "string" }, remember: {type:"boolean"}, resume: {type:"boolean"},
     scope: { type: "string" }, base: { type: "string" }, staged: { type: "boolean" },
     spec: { type: "string" }, "confirmed-spec": { type: "boolean" }, recon: { type: "string" },
     at: { type: "string" }, project: { type: "string" },
@@ -94,7 +94,7 @@ async function main([command, ...args]: string[]) {
   process.once("SIGINT", abort);
   try {
     const options = {
-      service: values.provider, model: values.model, allowNetwork: values["allow-network"], prompt,
+      maxSteps: values["max-steps"]===undefined?undefined:Number(values["max-steps"]), service: values.provider, model: values.model, allowNetwork: values["allow-network"], prompt,
       signal: controller.signal, notice: (message: string) => console.error(message),
     };
     const scope = { root: values.project ?? ".", scope: values.scope, base: values.base, staged: values.staged,

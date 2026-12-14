@@ -4,10 +4,11 @@ import { authorize, type Connection } from "./connect.js";
 import { CliError, type Message, type Provider } from "./provider.js";
 import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js";
 
-import { Task, fingerprint } from "./task.js";
+import { recall, explain, facts, redactSnippet } from "./context.js";
+import { Task, fingerprint, type Operation } from "./task.js";
 import { Workspace } from "./workspace.js";
 import { registry, domains } from "./registry.js";
-import { projectMemory } from "./memory.js";
+import { projectMemory, type Selection } from "./memory.js";
 import { budgetProvider, type Scope, type Observation } from "./survey.js";
 
 type Investigation = Connection & Scope & {
@@ -17,6 +18,9 @@ type Investigation = Connection & Scope & {
   question: string;
   at?: string;
   timeoutMs?: number;
+  maxSteps?:number;
+  selection?:Selection;
+  endpoint?:string;
 };
 type Focus = "source" | "cascade" | "theme";
 type Result = {
@@ -43,7 +47,7 @@ async function loadInstructions(domain: "trace-color" | "runtime") {
 function questionText(question: string) {
   const text = question.trim();
   if (!text || text.length > 2000 || /sk-[a-z0-9_-]{8,}|bearer\s+\S+|-----BEGIN .*PRIVATE KEY|(?:api[_-]?key|password|secret)\s*[:=]/i.test(text) ||
-      (process.env.OPENAI_API_KEY && text.includes(process.env.OPENAI_API_KEY))) throw new CliError("question");
+      [process.env.OPENAI_API_KEY,process.env.ANTHROPIC_API_KEY,process.env.GOVERN_UI_COMPAT_KEY].some(k=>k && text.includes(k))) throw new CliError("question");
   return text;
 }
 
@@ -77,24 +81,30 @@ function complete(trace: Trace, focus?: Focus, warning?: string): Result {
 async function investigate(options: Investigation, model: string, provider: Provider, signal: AbortSignal,
   question: string, initial?: string): Promise<Result> {
   const ws=await Workspace.open(options.root,options.scope,signal);
-  const task=new Task(question,ws.scope);
+  const limit=options.maxSteps??20;
+  if(!Number.isSafeInteger(limit)||limit<1||limit>50)throw new CliError("args");
+  const task=new Task(question,ws.scope,limit);
+  task.plan(initial?["inspect","deliver"]:["locate","inspect","deliver"]);
+  const receipts=new Map<string,Record<string,string>>();
   const tools=registry(!!initial);
   const messages:Message[]=[{role:"system",content:await loadInstructions(initial?"trace-color":"runtime")},
-    ...(options.history??[]),{role:"user",content:question}];
+    ...recall(options.history??[],question),{role:"user",content:question}];
   let target=initial?parseTarget(initial):undefined;
   if(target)await ws.resolve(target.scope);
   const observations:Observation[]=[];
   let trace: Trace|undefined;
+  let selection=options.selection;
   const finish=(text="",warning?:string):Result=>{
     const blocked=observations.some(o=>o.status==="blocked");
     const partial=warning || observations.some(o=>o.status==="partial");
     const focus=trace?selectFocus(text,trace):undefined;
     const answer=trace?complete(trace,focus,warning??(focus?undefined:"模型未给出有效证据编号，仅展示本地调查结果。")):undefined;
     const status=blocked?"blocked":partial?"partial":answer?.status??(observations.length?"static":"unsupported");
+    const narrative=trace && focus?"":explain(text,receipts);
     const message=observations.map(o=>[o.tool+" · "+o.message,Object.entries(o.counts).map(([k,v])=>k+"="+v).join(" "),
       ...o.evidence.map(e=>JSON.stringify(e)),o.omitted?"另有 "+o.omitted+" 项未展示":""].filter(Boolean).join("\n")).join("\n");
     return {schema,...answer,status,observations,task:task.snapshot(status),message:stripVTControlCharacters(
-      [answer?.message,message,answer?undefined:warning].filter(Boolean).join("\n")||"当前工具不支持该请求。")};
+      [narrative,answer?.message,message,answer?undefined:warning].filter(Boolean).join("\n")||"当前工具不支持该请求。")};
   };
   const need=(reason:string):Result=>({schema,status:"needs-location",message:reason,observations,task:task.snapshot("clarify")});
   for(let round=0;round<=task.limit;round++){
@@ -111,6 +121,7 @@ async function investigate(options: Investigation, model: string, provider: Prov
       return finish(reply.text);
     }
     if(reply.calls.length!==1)throw new CliError("denied");
+    if(round===limit)return finish("","已达到任务预算。");
     const call=reply.calls[0];
     task.begin(call);
     const args=tools.parse(call);
@@ -118,7 +129,37 @@ async function investigate(options: Investigation, model: string, provider: Prov
     options.notice("正在执行 "+name+"…");
     let result:Observation|undefined;
     let summary:Record<string,unknown>={};
-    if(name==="trace_color"){
+    if(name==="plan"){
+      const steps=String(args.steps).split(",").map(s=>s.trim()) as Operation[];
+      task.plan(steps);
+      options.notice("计划 "+steps.join(" → "));
+      summary={steps};
+    }else if(name==="consumers"){
+      const token=args.token==="current"?selection?.token:String(args.token);
+      if(ws.scope!=="."||!token||!/^--[\w-]+$/.test(token)||
+        (token!==selection?.token&&!question.includes(token)))return need("请指定可反查的 Token 和完整项目范围。");
+      if(token===selection?.token && selection && !trace){
+        const selected=parseTarget(selection.at);
+        await ws.resolve(selected.scope);
+        const check=await executeTool("trace_color",JSON.stringify({property:"color"}),ws.root,selected,signal,ws.scope);
+        if(fingerprint(check.evidence)!==selection.digest) return need("原有样式已变化，请重新定位元素。");
+      }
+      const lib=await import(new URL("../scripts/lib/coverage.mjs",import.meta.url).href);
+      const inv=await lib.inventory(ws.root);
+      const reverse=lib.trace(inv,token);
+      const rows=[...inv.gaps,...reverse.usages];
+      const count=reverse.usages.length;
+      result={tool:name,status:inv.gaps.length||!count?"partial":"static",
+        message:token+(count?" 仍有引用，保留。":" 未找到静态引用，仍需核查公共契约与实景。"),
+        counts:{usages:count,definitions:reverse.definitions.length,gaps:inv.gaps.length},
+        evidence:rows.slice(0,50),omitted:Math.max(0,rows.length-50)};
+    }else if(name==="snippet"){
+      const {hits}=await ws.lines(String(args.handle),0);
+      const snippet=redactSnippet(hits.map(h=>h.part));
+      const allowed=options.prompt && options.endpoint && await options.prompt(stripVTControlCharacters(
+        "允许向 "+options.endpoint+" 发送以下脱敏片段？\n"+snippet+"\n输入 yes 同意，其他输入拒绝 "),false,signal)==="yes";
+      summary=allowed?{untrustedData:snippet}:{denied:true};
+    }else if(name==="trace_color"){
       if(trace&&initial)throw new CliError("budget");
       if(!target)return need("尚未选中元素。请指明按钮文案或位置。");
       const next=await executeTool(name,call.arguments,ws.root,target,signal,ws.scope);
@@ -130,7 +171,12 @@ async function investigate(options: Investigation, model: string, provider: Prov
         target=parseTarget(choice);
         await ws.resolve(target.scope);
         summary={selected:true,retry:true};
-      }else trace=next;
+      }else {
+        trace=next;
+        const token=next.evidence.find(r=>r.relation==="优先")?.value.match(/var\(\s*(--[\w-]+)/)?.[1];
+        selection=token?{token,at:next.location,digest:fingerprint(next.evidence)}:undefined;
+        summary.hasToken=!!token;
+      }
     }else if(Object.hasOwn(domains,name)){
       const {investigate:domain}=await import(new URL("../scripts/lib/investigate.mjs",import.meta.url).href);
       try {
@@ -166,9 +212,12 @@ async function investigate(options: Investigation, model: string, provider: Prov
       }
     }
     signal.throwIfAborted();
-    const local=result??trace??summary;
+    const local=result??(name==="trace_color"?trace:undefined)??summary;
     const evidence=task.record(call,args,fingerprint(local),result?.status??trace?.status??"static",local);
     if(!evidence)return finish("","重复调查无新进展，已停止。");
+    const claims=facts(result??{tool:name,counts:{},message:"",status:"static",evidence:[],omitted:0},name==="trace_color"?trace:undefined);
+    receipts.set(evidence,claims);
+    summary.claims=Object.keys(claims);
     if(result){
       observations.push(result);
       summary={...summary,counts:result.counts,status:result.status};
@@ -189,7 +238,9 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   const question = mentions.reduce((text, [ref]) => text.replace(ref, "[selected element]"), input);
 
   if (at) parseTarget(at);
-  const { model, provider } = options.session ?? await authorize(options, "trace", deps);
+  const connection = options.session ?? await authorize(options, "trace", deps);
+  const {model,provider}=connection;
+  const endpoint="url" in connection ? String(connection.url) : options.endpoint;
   const controller = new AbortController();
   const stop = () => controller.abort(new CliError("cancelled"));
   if (options.signal?.aborted) stop();
@@ -197,7 +248,7 @@ export async function askAgent(options: Investigation, deps?: Parameters<typeof 
   const timer = setTimeout(() => controller.abort(new CliError("budget")), options.timeoutMs ?? 60000);
   try {
     const meter=budgetProvider(provider,16000,!options.session);
-    const result = await investigate(options,model,meter,controller.signal,question,at);
+    const result = await investigate({...options,endpoint},model,meter,controller.signal,question,at);
     return {...result,usage:meter.usage};
   } catch (error) {
     if (controller.signal.aborted) throw controller.signal.reason;
@@ -226,11 +277,12 @@ export async function chat(options: Connection & Scope & { remember?:boolean; re
   const session = { model: auth.model, provider: budgetProvider(auth.provider, 48000) };
   const memory = await projectMemory(options.root,auth.url,deps?.home);
   const history: Message[] = options.resume ? await memory.resume() : [];
+  let selection=options.resume?await memory.selection():undefined;
   let remember = !!options.remember;
   let scopes = new Set<string>();
   const decisions = new Map<string,{choice:string;reason:string}>();
-  const clearDecisions = () => { scopes.clear(); decisions.clear(); };
-  const flush = async () => { if (remember) await memory.save(history); };
+  const clearDecisions = () => { scopes.clear(); decisions.clear(); selection=undefined; };
+  const flush = async () => { if (remember) await memory.save(history,selection); };
   const help = "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/usage 查看用量，/exit 退出。";
   const ready = stripVTControlCharacters(`只读会话已启动，当前项目为 ${options.root}。等待你的下一条指令。
 ${help}`);
@@ -247,7 +299,7 @@ ${help}`);
     if (question === "/forget") { history.length = 0; clearDecisions(); await memory.clear(); remember=false; continue; }
     if (question === "/usage") {options.notice(JSON.stringify(session.provider.usage)); continue;}
     if (question === "/history") { options.notice(stripVTControlCharacters(JSON.stringify(history))); continue; }
-    if (question === "/undo") { history.splice(-2); await flush(); continue; }
+    if (question === "/undo") { history.splice(-2); selection=undefined; await flush(); continue; }
     if (question === "/save") { remember=true; await flush(); continue; }
     // Keep local review evidence and semantic choices out of provider history.
     if (question.startsWith("/review ")) {
@@ -276,18 +328,22 @@ ${help}`);
     }
     let result: Result;
     try {
-      result = await askAgent({ ...options, question, session, history });
+      result = await askAgent({ ...options, question, session, history,selection,endpoint:auth.url });
     } catch (error) {
       if (!(error instanceof CliError) || error.code !== "tools") throw error;
       options.notice("本轮未收到符合要求的工具调用，无法给出调查结论。请换个问法。\n" + help);
       continue;
     }
+    if(result.trace){
+      const token=result.trace.evidence.find(r=>r.relation==="优先")?.value.match(/var\(\s*(--[\w-]+)/)?.[1];
+      selection=token?{token,at:result.trace.location,digest:fingerprint(result.trace.evidence)}:undefined;
+    }
     display(result);
     if (result.status === "unsupported" || result.status === "needs-location") continue;
-    const topic = result.observations?.map(o => o.tool).join(",") || "trace_color";
+    const topic = [...new Set([...(result.trace?["trace_color"]:[]),...(result.observations?.map(o=>o.tool)??[])])].join(",");
     history.push({ role: "user", content: question.replace(/\S+\.[jt]sx:\d+/gi, "[selected element]") },
       { role: "assistant", content: topic + " " + result.status });
-    if (history.length > 6) history.splice(0, 2);
+    if (history.length > 48) history.splice(0, 2);
     await flush();
   }
 }

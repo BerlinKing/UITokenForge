@@ -5,6 +5,7 @@ import path from "node:path";
 import { CliError, type Message } from "./provider.js";
 
 const digest = (s:string) => createHash("sha256").update(s).digest("hex");
+export type Selection={token:string;at:string;digest:string};
 export async function projectMemory(directory:string, channel:string, home=homedir()) {
   const root = await realpath(directory);
   const info = await lstat(root);
@@ -36,15 +37,15 @@ export async function projectMemory(directory:string, channel:string, home=homed
     if (!raw) return null;
     const data = JSON.parse(raw);
     if (data.schema!=="governui.session/1" || data.project!==project || data.channel!==digest(channel) ||
-      !Array.isArray(data.history) || data.history.length>6 ||
+      !Array.isArray(data.history) || data.history.length>48 ||
       !data.history.every((m:Message,i:number)=>m.role===(i%2?"assistant":"user") && "content" in m && typeof m.content==="string" && m.content.length<=2000)) {
       throw new CliError("stale");
     }
     return data;
   }
-  async function save(history:Message[]) {
+  async function save(history:Message[],selection?:Selection) {
     const old = await load();
-    const next = {...old,schema:"governui.session/1",project,channel:digest(channel),source:await fingerprint(),history:history.slice(-6)};
+    const next = {...old,selection,schema:"governui.session/1",project,channel:digest(channel),source:await fingerprint(),history:history.slice(-48)};
     await mkdir(base,{recursive:true,mode:0o700});
     const temp = file+"."+randomUUID();
     await writeFile(temp,JSON.stringify(next),{mode:0o600,flag:"wx"});
@@ -52,6 +53,12 @@ export async function projectMemory(directory:string, channel:string, home=homed
   }
   return {
     project, save,
+    async selection():Promise<Selection|undefined> {
+      const data=await load();
+      const s=data?.selection;
+      if(!s || !/^--[\w-]+$/.test(s.token)||typeof s.at!=="string"||data.source!==await fingerprint())return;
+      return {token:s.token,at:s.at,digest:s.digest};
+    },
     async resume():Promise<Message[]> {
       const data = await load();
       if (!data || data.source!==await fingerprint()) throw new CliError("stale");

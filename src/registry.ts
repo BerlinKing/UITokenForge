@@ -43,6 +43,9 @@ export function registry(pinned:boolean){
   const property=["color","background-color","border-color"];
   r.add("trace_color","Trace the selected element's CSS property. Without an explicit selection first locate or select a control.",{property});
   if(pinned)return r;
+  r.add("consumers","Reverse lookup for a CSS variable from the question or use current for the traced Token.",{token:"text"});
+  r.add("plan","Propose or revise steps as a comma-separated list of locate,inspect,compare,consumers,preview,verify,recover,deliver.",{steps:"text"},"proposal");
+  r.add("snippet","Request a redacted window only when summaries are insufficient. Requires the user's separate local approval.",{handle:"text"});
   for(const [k,v] of Object.entries(domains))r.add(k,v);
   r.add("files","List project source files by partial name. Empty query lists all. Pages start at zero.",query);
   r.add("search","Find literal text in source, paged from zero. Returns local handles.",query);
