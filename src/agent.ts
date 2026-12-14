@@ -224,7 +224,7 @@ async function investigate(
   // Reject the whole call before dispatch. Never echo untrusted names, IDs or arguments.
   const rejectCall = (reason: string): Result => {
     if (!options.prompt || !(observations.length || trace)) throw new CliError("denied");
-    return finish("", reason + " 已停止本轮，以下结果仅来自已完成的工具。");
+    return finish("", reason + "本轮已停止，已完成的调查结果仍然保留。");
   };
   const need = (reason: string): Result => ({
     schema,
@@ -248,7 +248,7 @@ async function investigate(
       if (!trace && !observations.length && reply.text.trim() !== "UNSUPPORTED") throw new CliError("tools");
       return finish(reply.text);
     }
-    if (reply.calls.length !== 1) return rejectCall("模型同时请求了多个工具，本次请求均未执行。");
+    if (reply.calls.length !== 1) return rejectCall("模型同时请求了多个工具，已拒绝这组调用。");
     if (round === limit) return finish("", "已达到任务预算。");
     const call = reply.calls[0];
     try {
