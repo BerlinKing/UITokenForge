@@ -6,17 +6,18 @@ import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js
 
 import { recall, explain, facts, redactSnippet } from "./context.js";
 import { Task, fingerprint, operations, type Call, type Operation } from "./task.js";
-import { describePages } from "./product.js";
+import { describePages, knowledgeReport } from "./product.js";
 import { SourceReview, sourceTools } from "./source.js";
 import { Workspace, safeScope } from "./workspace.js";
 import { registry, domains, type Args } from "./registry.js";
 import { projectMemory, type Selection } from "./memory.js";
-import { budgetProvider, type Scope, type Observation } from "./survey.js";
+import { budgetProvider, type Scope, type Observation, type PageProgress } from "./survey.js";
 
 const sourcePermission = Symbol("session-only source permission");
 type Investigation = Connection &
   Scope & {
     history?: Message[];
+    pageSession?: { progress?: PageProgress; parseCache: Map<string, unknown> };
     [sourcePermission]?: { root: string; scope: string; endpoint: string };
     session?: { model: string; provider: Provider };
     root: string;
@@ -577,6 +578,8 @@ async function investigate(
         const scoped = ws.scope !== ".";
         result = (await domain(scoped ? await ws.resolve(ws.scope) : ws.root, name, {
           ...(scoped ? { scope: "." } : options),
+          parseCache: options.pageSession?.parseCache,
+          completed: options.pageSession?.progress?.completed,
           interactions: /弹窗|右键|权限|浮层|context menu|permission|dialog/i.test(question),
           includeOverview: /梳理|理解产品|产品结构|页面结构|overview/i.test(question),
         })) as Observation;
@@ -799,9 +802,62 @@ export async function chat(
 ) {
   const auth = await authorize(options, "trace", deps);
   const session = { model: auth.model, provider: budgetProvider(auth.provider, 48000, true, options.maxUSD) };
-  const memory = await projectMemory(options.root, auth.url, deps?.home);
-  const history: Message[] = options.resume ? await memory.resume() : [];
-  let selection = options.resume ? await memory.selection() : undefined;
+  const scope = safeScope(options.scope);
+  const workspace = await Workspace.open(options.root, scope, options.signal ?? new AbortController().signal);
+  const directory = await workspace.resolve(scope);
+  const memory = await projectMemory(directory, auth.url, deps?.home);
+  const pageSession: NonNullable<Investigation["pageSession"]> = { parseCache: new Map() };
+  const history: Message[] = [];
+  let selection: Selection | undefined;
+  // Only version identifiers survive between processes. Never use a saved
+  // path or task as authority to read, share or execute anything.
+  async function surveyBatch(advance: boolean, filter?: string) {
+    const { investigate: domain } = await import(
+      new URL("../scripts/lib/investigate.mjs", import.meta.url).href
+    );
+    const ws = await Workspace.open(options.root, scope, options.signal ?? new AbortController().signal);
+    if ((await ws.resolve(scope)) !== directory) throw new CliError("stale");
+    const row: Observation = await domain(directory, "map", {
+      advance: true,
+      knowledge: filter !== undefined,
+      completed: pageSession.progress?.completed,
+      parseCache: pageSession.parseCache,
+    });
+    if (!row.progress) throw new CliError("stale");
+    if (advance && row.progress.completed.length < row.progress.total) await describePages(ws, row);
+    else row.message = progressText(row.progress);
+    if (filter !== undefined) row.message += "\n" + knowledgeReport(row, scope, filter);
+    if (row.progress.invalidated) {
+      history.length = 0;
+      selection = undefined;
+    }
+    pageSession.progress = row.progress;
+    return row;
+  }
+  function progressText(p: PageProgress & { invalidated?: number }) {
+    const remaining = p.total - p.completed.length;
+    return (
+      "页面进度 " +
+      p.completed.length +
+      "/" +
+      p.total +
+      "（仅静态展开）" +
+      (p.invalidated ? "，已作废 " + p.invalidated + " 项旧记录" : "") +
+      (remaining ? "。剩余 " + remaining + " 个，输入 /next 继续。" : "。仍需验证运行时。")
+    );
+  }
+  if (options.resume) {
+    pageSession.progress = await memory.checkpoint();
+    try {
+      history.push(...(await memory.resume()));
+      selection = await memory.selection();
+    } catch (error) {
+      if (!(error instanceof CliError) || error.code !== "stale" || !pageSession.progress) throw error;
+      history.length = 0;
+      options.notice("项目已变化，原对话与选中目标未恢复。正在重新核对页面及依赖。");
+    }
+    if (pageSession.progress) options.notice((await surveyBatch(false)).message);
+  }
   let remember = !!options.remember;
   let grant: Investigation[typeof sourcePermission];
   const sourceHistory: Message[] = [];
@@ -812,16 +868,18 @@ export async function chat(
   let scopes = new Set<string>();
   const decisions = new Map<string, { choice: string; reason: string }>();
   const clearDecisions = () => {
+    pageSession.progress = undefined;
+    pageSession.parseCache.clear();
     revoke();
     scopes.clear();
     decisions.clear();
     selection = undefined;
   };
   const flush = async () => {
-    if (remember) await memory.save(history, selection);
+    if (remember) await memory.save(history, selection, pageSession.progress);
   };
   const help =
-    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
+    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/knowledge 查看页面地图，/progress 查看进度，/next 继续，/pause 保存退出，/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
   const ready = stripVTControlCharacters(`只读会话已启动，当前项目为 ${options.root}。等待你的下一条指令。
 ${help}`);
   options.notice(ready);
@@ -884,6 +942,48 @@ ${help}`);
       remember = false;
       continue;
     }
+    if (question === "/pause") {
+      if (grant) {
+        options.notice("源码调查不能保存。输入 /revoke 撤销后可保存普通会话。");
+        continue;
+      }
+      await memory.save(history, selection, pageSession.progress);
+      options.notice("已保存普通会话和页面进度。用相同项目、范围和服务端点加 --resume 恢复。");
+      break;
+    }
+    const knowledge = question.match(/^\/knowledge(?:\s+(.+))?$/);
+    const pendingPages =
+      pageSession.progress && pageSession.progress.completed.length < pageSession.progress.total;
+    const last = history.at(-1);
+    const followingMap =
+      !last || (last.role === "assistant" && last.content.split(" ")[0].split(",").includes("map"));
+    if (
+      knowledge ||
+      question === "/next" ||
+      question === "/progress" ||
+      (!grant && pendingPages && question === "继续" && followingMap) ||
+      (!grant &&
+        pageSession.progress &&
+        /^(继续展开|继续调查剩余页面|下一批|继续扫描页面|继续剩余页面)[。！!]*$/.test(question))
+    ) {
+      if (grant) {
+        options.notice("请先 /revoke 退出源码调查，再继续本地页面地图。");
+        continue;
+      }
+      try {
+        const row = await surveyBatch(
+          !knowledge && question !== "/progress",
+          knowledge ? (knowledge[1] ?? "") : undefined,
+        );
+        options.notice(stripVTControlCharacters(row.message));
+      } catch {
+        options.signal?.throwIfAborted();
+        options.notice("无法更新页面地图，请检查项目目录和调查范围。原进度保留。");
+        continue;
+      }
+      await flush();
+      continue;
+    }
     if (question === "/usage") {
       options.notice(JSON.stringify(session.provider.usage));
       continue;
@@ -898,6 +998,7 @@ ${help}`);
     }
     if (question === "/undo") {
       history.splice(-2);
+      pageSession.progress = undefined;
       selection = undefined;
       await flush();
       continue;
@@ -948,6 +1049,7 @@ ${help}`);
         execute: request?.[1],
         question: request?.[2] ?? question,
         session,
+        pageSession: grant ? undefined : pageSession,
         [sourcePermission]: grant,
         history: grant ? sourceHistory : history,
         decisions,
@@ -992,6 +1094,11 @@ ${help}`);
             digest: fingerprint(result.trace.evidence),
           }
         : undefined;
+    }
+    if (!grant) {
+      for (const row of result.observations ?? []) {
+        if (row.progress && (!row.interactions || row.includeOverview)) pageSession.progress = row.progress;
+      }
     }
     display(result);
     if (grant) {

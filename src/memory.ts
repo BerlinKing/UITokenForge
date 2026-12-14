@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { lstat, mkdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { PageProgress } from "./survey.js";
 import { CliError, type Message } from "./provider.js";
 
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -27,9 +28,17 @@ export async function projectMemory(directory: string, channel: string, home = h
     const { inventoryFiles } = await import(new URL("../scripts/lib/sweep/init.mjs", import.meta.url).href);
     const files = await inventoryFiles(root);
     const hash = createHash("sha256");
+    const configs = new Set(["tsconfig.json", "package.json"]);
+    for (const file of files.codeFiles) {
+      for (let dir = path.dirname(file); dir !== "."; dir = path.dirname(dir)) {
+        configs.add(path.join(dir, "tsconfig.json"));
+        configs.add(path.join(dir, "package.json"));
+      }
+    }
     for (const name of [
       ...files.codeFiles,
       ...files.cssFiles,
+      ...configs,
       "spec.json",
       "registry.json",
       "ratchet.json",
@@ -67,10 +76,10 @@ export async function projectMemory(directory: string, channel: string, home = h
     }
     return data;
   }
-  async function save(history: Message[], selection?: Selection) {
-    const old = await load();
+  async function save(history: Message[], selection?: Selection, progress?: PageProgress) {
+    await check();
     const next = {
-      ...old,
+      progress: progress && { total: progress.total, completed: progress.completed },
       selection,
       schema: "governui.session/1",
       project,
@@ -86,6 +95,19 @@ export async function projectMemory(directory: string, channel: string, home = h
   return {
     project,
     save,
+    async checkpoint(): Promise<PageProgress | undefined> {
+      const p = (await load())?.progress;
+      if (!p) return;
+      if (
+        !Number.isSafeInteger(p.total) ||
+        p.total < 0 ||
+        !Array.isArray(p.completed) ||
+        p.completed.length > p.total ||
+        !p.completed.every((v: unknown) => typeof v === "string" && /^[a-f0-9]{64}$/.test(v))
+      )
+        throw new CliError("stale");
+      return { total: p.total, completed: [...new Set<string>(p.completed)] };
+    },
     async selection(): Promise<Selection | undefined> {
       const data = await load();
       const s = data?.selection;

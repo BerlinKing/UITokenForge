@@ -1,7 +1,8 @@
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { productMap, scopePath, readSource } from "./product-map.mjs";
+import { sha } from "./utils.mjs";
+import { productMap, scopePath, readSource, reachable } from "./product-map.mjs";
 import { checkChanges } from "./changes.mjs";
 import { discoverProject } from "./sweep/init.mjs";
 import { reconRepository } from "./element-recon.mjs";
@@ -33,21 +34,63 @@ export async function investigate(repository, tool, options = {}) {
       [...r.direct, ...r.sharedImpact.map(file => ({ file, indirect: true })), ...r.added, ...r.unknown], r.status === "compared" ? "static" : r.status);
   }
   if (tool === "map") {
-    const r = await productMap(root, { scope });
-    const byTarget = new Map();
-    for (const entry of r.entries) for (const route of entry.routes) {
-      if (route.target) byTarget.set(route.target, {file:entry.file, line:route.line, path:route.path});
+    const versions = new Map();
+    const r = await productMap(root, { scope, versions, parseCache:options.parseCache });
+    const byTarget = new Map(), dependencies = new Map(), lookup = new Map();
+    for (const entry of r.entries) {
+      lookup.set(entry.file,entry);
+      dependencies.set(entry.file, new Set([...entry.imports,...entry.variableLinks].map(i=>i.target)));
+      for (const route of entry.routes) if (route.target) {
+        const registrations = byTarget.get(route.target) ?? [];
+        registrations.push({file:entry.file, line:route.line, path:route.path, controller:route.controller});
+        byTarget.set(route.target,registrations);
+      }
     }
-    const entries = r.entries.map(({ file, pageCandidate, calls, consumers, routes }) => ({
-      file, pageCandidate, registration: byTarget.get(file), calls: calls.slice(0, 10), consumers: consumers.slice(0, 20), routes: routes.slice(0, 10),
+    const entries = r.entries.map(({ file, pageCandidate, calls, consumers, routes, implementation }) => ({
+      file, pageCandidate, implementation, registration: byTarget.get(file)?.[0],
+      calls: (lookup.get(implementation?.file)?.calls ?? calls).slice(0, 10),
+      consumers: consumers.slice(0, 20), routes: routes.slice(0, 10),
     }));
-    // Reserve space for page handles even when a large project has many gaps.
     const pages = entries.filter(e => e.pageCandidate);
+    const completed = new Set(options.completed ?? []);
+    const kept = [], pending = [];
+    for (const page of pages) {
+      const registrations = byTarget.get(page.file) ?? [];
+      const seeds = [page.file, ...registrations.flatMap(r => [r.file, r.controller].filter(Boolean))];
+      const inputs = [...reachable(seeds, dependencies)].sort().map(f=>[f,versions.get(f)]);
+      page.revision = sha(JSON.stringify(["page/1",page.file,registrations,inputs]),64);
+      if (completed.has(page.revision)) kept.push(page);
+      else pending.push(page);
+    }
+    const ordered = options.advance ? pending : pages;
     const report = result("目录为候选，尚未实景验证", { ...r.summary, gaps: r.gaps.length },
-      [...pages.slice(0, 8), ...r.gaps, ...pages.slice(8), ...entries.filter(e => !e.pageCandidate)],
+      [...ordered.slice(0, 8), ...r.gaps, ...ordered.slice(8), ...entries.filter(e => !e.pageCandidate)],
       r.gaps.length ? "partial" : "static");
-    // Preserve the full local index separately from the bounded evidence sample.
-    report.pageIndex = pages.map(e => e.file);
+    report.pageIndex = pending.map(e => e.file);
+    report.progress = {
+      completed:kept.map(e=>e.revision), total:pages.length,
+      invalidated:completed.size-kept.length, advanced:!!options.advance,
+    };
+    if (options.knowledge) {
+      // Rebuild local facts from the validated graph. No source excerpts,
+      // labels or saved file names are used to decide what to read.
+      report.knowledge = pages.map(page => {
+        const file = page.implementation?.file ?? page.file;
+        const node = lookup.get(file);
+        const components = new Map();
+        for (const call of node.calls) {
+          const target = call.implementation ?? call.target;
+          if (!components.has(target)) components.set(target,{tag:call.tag, line:call.line, target});
+        }
+        const signals = [file,...components.keys()].flatMap(source =>
+          (lookup.get(source)?.interactions ?? []).map(hit=>({...hit,file:source})));
+        return {
+          entry:page.file, file, expanded:completed.has(page.revision),
+          routes:byTarget.get(page.file) ?? [], components:[...components.values()],
+          signals,
+        };
+      });
+    }
     if (options.interactions) {
       report.includeOverview = options.includeOverview;
       const signals = r.entries.filter(e => e.role === "scope").flatMap(e =>

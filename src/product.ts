@@ -6,8 +6,10 @@ import type { Observation } from "./survey.js";
 type Entry = {
   file: string;
   pageCandidate?: boolean;
+  revision?: string;
+  implementation?: { file: string; via: string[] };
   registration?: { file: string; line: number; path: string };
-  calls?: { tag: string; target: string; line: number }[];
+  calls?: { tag: string; target: string; implementation?: string; line: number }[];
   reason?: string;
   line?: number;
 };
@@ -130,7 +132,7 @@ export async function describePages(ws: Workspace, row: Observation) {
   async function load(relative: string) {
     const file = path.join(ws.scope, relative);
     if (cache.has(file)) return cache.get(file);
-    if (!/\.[jt]sx$/i.test(file) || attempts++ >= 16) return;
+    if (!/\.[cm]?[jt]sx?$/i.test(file) || attempts++ >= 16) return;
     try {
       const { text, handle } = await ws.source(file);
       const src = inspect(file, text, handle);
@@ -145,14 +147,23 @@ export async function describePages(ws: Workspace, row: Observation) {
   const expanded = new Set<string>();
   const lines: string[] = [];
   const links = new Map<string, Set<string>>();
-  for (const entry of entries.filter((e) => e.pageCandidate).slice(0, 8)) {
-    const page = await load(entry.file);
+  const batch: Entry[] = [];
+  // Reserve page slots before spending the bounded source budget on dependencies.
+  for (const entry of entries) {
+    if (!entry.pageCandidate) continue;
+    if (await load(entry.implementation?.file ?? entry.file)) batch.push(entry);
+    if (batch.length === 8) break;
+  }
+  for (const entry of batch) {
+    const page = cache.get(path.join(ws.scope, entry.implementation?.file ?? entry.file));
     if (!page) continue;
     expanded.add(entry.file);
+    if (entry.revision && row.progress && !row.progress.completed.includes(entry.revision))
+      row.progress.completed.push(entry.revision);
     const components = [];
     const calls = [];
     for (const call of entry.calls ?? []) {
-      const source = await load(call.target);
+      const source = await load(call.implementation ?? call.target);
       calls.push(call.tag + "（第 " + call.line + " 行）");
       if (!source) {
         incomplete = true;
@@ -173,6 +184,12 @@ export async function describePages(ws: Workspace, row: Observation) {
         page.file +
         "  " +
         [
+          entry.implementation
+            ? "导出链 " +
+              entry.implementation.via.map((f) => path.join(ws.scope, f)).join(" → ") +
+              " → " +
+              page.file
+            : "",
           entry.registration
             ? "路由线索 " +
               entry.registration.path +
@@ -282,7 +299,7 @@ export async function describePages(ws: Workspace, row: Observation) {
           : gap.reason),
     );
   }
-  if (pages.length < row.counts.pages || incomplete || row.omitted) {
+  if (remaining.length || incomplete || row.omitted) {
     row.status = "partial";
     lines.push("只展开了部分源码，剩余页面或依赖仍需检查。");
   }
@@ -321,6 +338,26 @@ export async function describePages(ws: Workspace, row: Observation) {
       "仍有 " + row.counts.gaps + " 处静态分析缺口，不能判定全覆盖。",
     ].join("\n");
   }
+  const progress = row.progress;
+  if (
+    progress &&
+    (progress.advanced || progress.invalidated || remaining.length) &&
+    (!row.interactions || row.includeOverview)
+  ) {
+    const count = progress.completed.length;
+    row.message +=
+      "\n页面进度 " +
+      count +
+      "/" +
+      progress.total +
+      "（仅静态展开）" +
+      (progress.invalidated ? "，已作废 " + progress.invalidated + " 项旧记录" : "") +
+      (count === progress.total
+        ? "。"
+        : !batch.length
+          ? "。剩余入口本轮无法读取，请检查文件类型、访问权限和范围。"
+          : "。对话中输入 /next 继续。");
+  }
   row.evidence.push(...cache.values());
   return {
     pages,
@@ -331,4 +368,36 @@ export async function describePages(ws: Workspace, row: Observation) {
     controlsOmitted: Math.max(0, controls.length - 16),
     runtimeVerified: false,
   };
+}
+
+export function knowledgeReport(row: Observation, scope: string, filter: string) {
+  const lines = ["本地页面地图 · 组件调用与交互线索尚未实景验证"];
+  const matches = (row.knowledge ?? []).filter((p) =>
+    [p.entry, p.file, ...p.routes.map((r) => r.path), ...p.components.map((c) => c.tag)].some((value) =>
+      value.toLowerCase().includes(filter.toLowerCase()),
+    ),
+  );
+  if (!matches.length) lines.push("没有匹配的页面入口。");
+  const labels = { dialog: "弹窗", context: "右键", permission: "权限候选" };
+  const link = (file: string) => path.join(scope, file);
+  for (const page of matches) {
+    lines.push("", (page.expanded ? "已展开 " : "待展开 ") + link(page.entry));
+    if (page.entry !== page.file) lines.push("  实现 " + link(page.file));
+    for (const r of page.routes) lines.push("  路由 " + r.path + " · " + link(r.file) + ":" + r.line);
+    const limit = filter ? 30 : 4;
+    for (const c of page.components.slice(0, limit))
+      lines.push("  " + c.tag + "（实现第 " + c.line + " 行） → " + link(c.target));
+    if (page.components.length > limit)
+      lines.push("  另有 " + (page.components.length - limit) + " 个直接依赖未列出。");
+    for (const kind of ["dialog", "context", "permission"] as const) {
+      const hits = page.signals.filter((s) => s.kind === kind);
+      if (hits.length) {
+        lines.push("  " + labels[kind] + " " + hits.length + " 处");
+        for (const hit of hits.slice(0, filter ? 10 : 1))
+          lines.push("    " + hit.tag + " · " + link(hit.file) + ":" + hit.line);
+      }
+    }
+  }
+  lines.push("仅统计页面实现及直接组件的静态线索，未命中不代表不存在。");
+  return lines.join("\n");
 }

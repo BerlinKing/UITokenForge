@@ -109,7 +109,16 @@ node dist/cli.js ask "保存按钮的文字颜色来自哪里？" --project scri
 
 ## 可选会话与服务商
 
-chat 默认只在内存运行。--remember 或 /save 将最近至多 24 轮问题、任务摘要和选定目标引用保存到用户目录 ~/.govern-ui/projects。/history 查看，/undo 撤回末轮后可重新提问，/forget 清空并移除保存的会话。--resume 仅读取当前工作树和端点的记录，源文件发生变化时需要重新调查。恢复不意味着批准写入。请勿在对话中粘贴密钥。
+chat 默认只在内存运行。--remember 或 /save 将最近至多 24 轮问题、任务摘要和选定目标引用保存到用户目录 ~/.govern-ui/projects。/history 查看，/undo 撤回末轮后可重新提问，/forget 清空并移除保存的会话。--resume 仅读取相同本地目录、范围和端点的记录。项目发生变化时，旧对话和选中目标不再恢复。有页面进度时可继续核对依赖，没有页面进度时需重新调查。恢复不意味着批准写入。请勿在对话中粘贴密钥。
+
+**分批调查页面**
+
+在普通 chat 中提问「帮我梳理产品页面和功能」，或直接输入 `/next`。每批最多展开 8 个入口，共用 16 次本地源码读取预算。已展开表示读到了页面实现或候选入口，仍可能缺少组件、动态路由和运行时状态。
+
+- `/progress` 重新核对当前进度。`/next` 或「下一批」继续读取待查入口。页面调查未完成时可直接回复「继续」。
+- `/knowledge` 查看本地页面地图。`/knowledge Settings` 按入口、实现路径、路由或组件名筛选，查看直接组件及弹窗、右键、权限候选位置。上述本地命令不请求模型。
+- `/pause` 保存普通会话并退出。下次用相同 chat 参数加 `--resume`。如需再次保存进度，用 `/pause`、`/save` 或 `--remember`。源码调查需先 `/revoke`。
+- 进度字段仅保存入口总数和已展开页面的版本摘要。恢复时从本地重新建立地图，按入口、路由注册和已解析的传递依赖核对版本。未解析的动态依赖仍需人工或实景核对。普通会话中的提问仍会按上文规则保存。
 
 connect、ask 和 chat 支持 --provider anthropic（ANTHROPIC_API_KEY、ANTHROPIC_MODEL）或 --provider compatible（GOVERN_UI_COMPAT_URL 为 HTTPS 基址，GOVERN_UI_COMPAT_MODEL 为模型 ID）。兼容服务可以交互输入 Key，环境变量 GOVERN_UI_COMPAT_KEY 还须将 GOVERN_UI_COMPAT_KEY_ENDPOINT 设为基址加 /chat/completions 的完整地址。OpenAI 设置和凭据不会被这些服务继承。其他端点目前不保存密钥。模型用量以输入输出 Token 为准，不推断服务商实际账单。
 

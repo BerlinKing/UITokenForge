@@ -16,6 +16,7 @@ export type Scope = {
   confirmed?: boolean;
   recon?: string;
 };
+export type PageProgress = { completed: string[]; total: number };
 export type Observation = {
   tool: string;
   status: "blocked" | "partial" | "static" | "verified" | "failed";
@@ -23,7 +24,16 @@ export type Observation = {
   counts: Record<string, number>;
   evidence: unknown[];
   omitted: number;
+  knowledge?: {
+    entry: string;
+    file: string;
+    expanded: boolean;
+    routes: { file: string; line: number; path: string }[];
+    components: { tag: string; line: number; target: string }[];
+    signals: { kind: "dialog" | "context" | "permission"; file: string; line: number; tag: string }[];
+  }[];
   pageIndex?: string[];
+  progress?: PageProgress & { invalidated: number; advanced: boolean };
   includeOverview?: boolean;
   interactions?: {
     kind: "dialog" | "context" | "permission";

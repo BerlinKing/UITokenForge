@@ -64,6 +64,7 @@ function aliasResolver(root) {
 function inspect(file, text, files, aliases = []) {
   const imports = [], calls = [], routes = [], gaps = [];
   const bindings = new Map(), router = new Map();
+  const imported = new Map(), forwarded = new Map();
   const routeIds = [], interactions = [];
   function dependency(name, line) {
     if (!name.startsWith(".")) {
@@ -107,10 +108,22 @@ function inspect(file, text, files, aliases = []) {
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
     const line = n => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
     if (sf.parseDiagnostics.length) gaps.push({ reason: "parse" });
+    const localExports = [];
     for (const node of sf.statements) {
+      if (ts.isExportAssignment(node) && !node.isExportEquals && ts.isIdentifier(node.expression))
+        localExports.push(["default", node.expression.text]);
+      if (ts.isExportDeclaration(node) && !node.isTypeOnly && !node.moduleSpecifier &&
+          node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const spec of node.exportClause.elements)
+          if (!spec.isTypeOnly) localExports.push([spec.name.text, (spec.propertyName ?? spec.name).text]);
+      }
       if (!(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) || !node.moduleSpecifier ||
           !ts.isStringLiteral(node.moduleSpecifier) || node.isTypeOnly || node.importClause?.isTypeOnly) continue;
       const target = dependency(node.moduleSpecifier.text, line(node));
+      if (target && ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const spec of node.exportClause.elements) if (!spec.isTypeOnly)
+          forwarded.set(spec.name.text, {target, symbol: (spec.propertyName ?? spec.name).text});
+      }
       const clause = node.importClause;
       if (node.moduleSpecifier.text === "@react-router/dev/routes" && clause?.namedBindings &&
           ts.isNamedImports(clause.namedBindings)) {
@@ -118,12 +131,20 @@ function inspect(file, text, files, aliases = []) {
           router.set(item.name.text, (item.propertyName ?? item.name).text);
       }
       if (!clause || !target) continue;
-      if (clause.name) bindings.set(clause.name.text, target);
+      if (clause.name) {
+        bindings.set(clause.name.text, target);
+        imported.set(clause.name.text, {target, symbol:"default"});
+      }
       const named = clause.namedBindings;
       if (named && ts.isNamedImports(named)) {
-        for (const entry of named.elements) if (!entry.isTypeOnly) bindings.set(entry.name.text, target);
+        for (const entry of named.elements) if (!entry.isTypeOnly) {
+          bindings.set(entry.name.text, target);
+          imported.set(entry.name.text, {target, symbol:(entry.propertyName ?? entry.name).text});
+        }
       } else if (named) bindings.set(named.name.text, target);
     }
+    for (const [name, local] of localExports)
+      if (imported.has(local)) forwarded.set(name, imported.get(local));
     function visit(node) {
       if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
           (ts.isJsxElement(node.right) || ts.isJsxSelfClosingElement(node.right)) &&
@@ -204,7 +225,7 @@ function inspect(file, text, files, aliases = []) {
   const definitions = (css?.definitions ?? []).map(({ name, line }) => ({ name, line }));
   const refs = css?.references ?? (text.includes("var(") ? scanAstFile(file, text).varReferences : []);
   const references = refs.map(({ name, line }) => ({ name, line }));
-  return { file, imports, calls, routes, gaps, definitions, references, routeIds, interactions };
+  return { file, imports, calls, routes, gaps, definitions, references, routeIds, interactions, imported, forwarded };
 }
 
 export function reachable(roots, graph) {
@@ -252,9 +273,25 @@ export function sourceGraph(sources, previous) {
   return { sources, ...connect(nodes) };
 }
 
-async function mapSources(root, scope, files, gaps) {
+// Keep direct import edges intact. A binding can pass through several
+// barrel files before reaching the component that renders the controls.
+function followExport(nodes, file, symbol) {
+  const seen = new Set(), via = [];
+  while (nodes.get(file)?.forwarded.has(symbol)) {
+    const key = JSON.stringify([file, symbol]);
+    if (seen.has(key) || via.length >= 32) return { reason: "cyclic-or-deep-export" };
+    seen.add(key);
+    via.push(file);
+    ({target:file, symbol} = nodes.get(file).forwarded.get(symbol));
+  }
+  return nodes.has(file) ? {file, via} : {reason:"missing-export-source"};
+}
+
+async function mapSources(root, scope, files, gaps, cache, versions) {
   const nodes = new Map();
   const aliases = aliasResolver(root);
+  const inventory = sha(JSON.stringify([...files].sort()),64);
+  const next = new Map();
   const pending = new Set([...files].filter(f => inScope(f, scope)).sort());
   for (const file of pending) {
     let text;
@@ -264,9 +301,20 @@ async function mapSources(root, scope, files, gaps) {
       gaps.push({ file, reason: "unreadable-or-oversize" });
       continue;
     }
-    const node = inspect(file, text, files, await aliases(file));
+    const paths = await aliases(file);
+    const version = sha(JSON.stringify([sha(text,64), paths]),64);
+    const key = inventory + version;
+    const old = cache?.get(file);
+    const node = old?.key === key ? structuredClone(old.node) : inspect(file, text, files, paths);
+    // Cache the parsed facts only, before route/link resolution mutates them.
+    if (cache) next.set(file, old?.key === key ? old : {key, node:structuredClone(node)});
+    versions?.set(file, sha(JSON.stringify([file, version, node.imports]),64));
     nodes.set(file, node);
     for (const { target } of node.imports) pending.add(target);
+  }
+  if (cache) {
+    cache.clear();
+    for (const [file, item] of next) cache.set(file, item);
   }
   return connect(nodes);
 }
@@ -278,7 +326,7 @@ export async function productMap(repository, options = {}) {
   const inventory = await inventoryFiles(root);
   const files = new Set([...inventory.codeFiles, ...inventory.cssFiles]);
   const gaps = [];
-  const { nodes, reverse } = await mapSources(root, scope, files, gaps);
+  const { nodes, reverse } = await mapSources(root, scope, files, gaps, options.parseCache, options.versions);
   const elements = new Map();
   if (options.recon) {
     const report = await reconRepository(root, options.recon, { typescript: createRequire(import.meta.url).resolve("typescript") });
@@ -317,7 +365,14 @@ export async function productMap(repository, options = {}) {
     }
   }
   const entries = [...nodes.values()].map(node => {
-    const { file, calls, imports, definitions, variableLinks } = node;
+    const { file, imports, definitions, variableLinks } = node;
+    const calls = node.calls.map(call => {
+      const binding = node.imported.get(call.tag);
+      if (!binding) return call;
+      const link = followExport(nodes, binding.target, binding.symbol);
+      if (link.reason) node.gaps.push({reason: link.reason, line:call.line});
+      return link.via?.length ? {...call, implementation:link.file, via:link.via} : call;
+    });
     const auxiliary = auxiliaryFile(file);
     const routes = auxiliary ? [] : node.routes;
     for (const gap of node.gaps) gaps.push({ file, ...gap });
@@ -327,7 +382,13 @@ export async function productMap(repository, options = {}) {
       && !/(?:^|\/)(?:components|hooks|utils|services)\/.*\.[jt]sx$/i.test(file);
     const pageCandidate = !auxiliary && inScope(file, scope) &&
       (routeTargets.has(file) || (!inRegistration && conventional));
-    return { file, pageCandidate, routes, calls, interactions: auxiliary ? [] : node.interactions, imports, definitions, variableLinks, consumers, gaps: node.gaps, elements: elements.get(file) ?? [],
+    let implementation;
+    if (pageCandidate && node.forwarded.has("default")) {
+      const link = followExport(nodes, file, "default");
+      if (link.reason) gaps.push({file, reason:link.reason});
+      else implementation = link;
+    }
+    return { file, pageCandidate, implementation, routes, calls, interactions: auxiliary ? [] : node.interactions, imports, definitions, variableLinks, consumers, gaps: node.gaps, elements: elements.get(file) ?? [],
       role: inScope(file, scope) ? "scope" : "dependency",
       evidence: routes.length || calls.length || imports.length || elements.has(file) ? "source" : "directory" };
   }).sort((a,b) => a.file.localeCompare(b.file));
