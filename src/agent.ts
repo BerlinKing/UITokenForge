@@ -1,12 +1,14 @@
+import { discovery, type SearchMode } from "./discovery.js";
+import { parallelReads } from "./scheduler.js";
 import { readFile } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { authorize, type Connection } from "./connect.js";
 import { CliError, type Message, type Provider } from "./provider.js";
 import { executeTool, parseTarget, summarizeTrace, type Trace } from "./tools.js";
 
-import { recall, explain, facts, redactSnippet } from "./context.js";
+import { compactTranscript, compactExcerpts, recall, explain, facts, redactSnippet } from "./context.js";
 import { Task, fingerprint, operations, type Call, type Operation } from "./task.js";
-import { describePages, knowledgeReport } from "./product.js";
+import { gapLines, describePages, knowledgeReport, pageId, type PageNote } from "./product.js";
 import { SourceReview, sourceTools } from "./source.js";
 import { Workspace, safeScope } from "./workspace.js";
 import { registry, domains, type Args } from "./registry.js";
@@ -17,7 +19,7 @@ const sourcePermission = Symbol("session-only source permission");
 type Investigation = Connection &
   Scope & {
     history?: Message[];
-    pageSession?: { progress?: PageProgress; parseCache: Map<string, unknown> };
+    pageSession?: { shown?: Set<string>; progress?: PageProgress; parseCache: Map<string, unknown> };
     [sourcePermission]?: { root: string; scope: string; endpoint: string };
     session?: { model: string; provider: Provider };
     root: string;
@@ -46,7 +48,7 @@ type Result = {
 const schema = "governui.ask/1";
 const clarify = "请指定唯一的 JSX/TSX 元素位置，例如 packages/ui/Button.tsx:4。";
 
-async function loadInstructions(domain: "trace-color" | "runtime" | "source") {
+async function loadInstructions(domain: "source-summary" | "trace-color" | "runtime" | "source") {
   const files = ["system", domain];
   return (
     await Promise.all(
@@ -125,7 +127,11 @@ async function investigate(
   const receipts = new Map<string, Record<string, string>>();
   const detailedReceipts = new Set<string>();
   const action =
-    ws.scope === "." && options.approve && !/只读|禁止修改|不要改|read.only/i.test(question)
+    ws.scope === "." &&
+    options.approve &&
+    !/只读|只看|只查|仅看|仅预览|只预览|不(?:要|允许|能)?(?:写|改|修改|执行|动|删|清理)|禁止(?:修改|写入|执行|删除|清理)|read.only|do not (?:write|edit|change|apply|delete|remove)|preview only|dry.run/i.test(
+      question,
+    )
       ? options.execute
       : undefined;
   const grant = options[sourcePermission];
@@ -195,7 +201,7 @@ async function investigate(
     let readLines = 0;
     const message = observations
       .map((o) => {
-        if (o.tool === "map" || o.tool === "list_directory") return o.message;
+        if (o.tool === "map" || o.tool === "design" || o.tool === "list_directory") return o.message;
         if (o.tool === "init" && o.status !== "blocked") {
           const info = o.evidence[0] as { mechanisms: string[]; definitions: string[]; tokens: string[] };
           return (
@@ -221,43 +227,14 @@ async function investigate(
           o.evidence.some((e) => (e as { reason?: string }).reason === "expected-git-root")
         )
           return "当前目录不是 Git 仓库根目录，无法判断代码变更。";
-        if (o.tool === "consumers") {
-          const rows = o.evidence.map((item) => {
-            const e = item as {
-              file?: string;
-              line?: number;
-              reason?: string;
-              selector?: string;
-              property?: string;
-              call?: { file: string; line: number; tag: string };
-            };
-            const at = (e.file ?? "项目范围") + (e.line ? ":" + e.line : "");
-            if (e.reason) return "• 待核查 " + at + "（" + e.reason + "）";
-            const caller = e.call ? e.call.file + ":" + e.call.line + " → " + e.call.tag + " → " : "";
-            return "• " + caller + at + "  " + [e.selector, e.property].filter(Boolean).join(" ");
-          });
-          return [
-            o.message,
-            "找到 " +
-              o.counts.definitions +
-              " 处定义、" +
-              o.counts.usages +
-              " 条静态引用路径，" +
-              o.counts.gaps +
-              " 处缺口。尚未验证运行时状态。",
-            ...rows,
-            o.omitted ? "另有 " + o.omitted + " 项未展示。" : "",
-          ]
-            .filter(Boolean)
-            .join("\n");
-        }
+        if (o.tool === "consumers") return o.message;
         if (trace && ["locate", "select"].includes(o.tool)) return "";
         if (o.tool === "read" || o.tool === "read_file") {
           for (const hit of o.evidence) readFiles.add((hit as { file: string }).file);
           readLines += o.evidence.length;
           return "";
         }
-        if (["locate", "files", "select", "search", "references"].includes(o.tool)) {
+        if (["locate", "select", ...discovery].includes(o.tool)) {
           const locations = o.evidence.map((e) => {
             const hit = e as { file: string; line: number };
             return hit.file + ":" + hit.line;
@@ -311,10 +288,71 @@ async function investigate(
     observations,
     task: task.snapshot("clarify"),
   });
-  const pending: { call: Call; args: Args }[] = [];
+  type Request = { call: Call; args: Args };
+  const pending: Request[] = [];
+  const search = (name: string, args: Args) =>
+    ws.search(String(args.query), Number(args.page), name as SearchMode, args.handle as string | undefined);
+  async function runDomain(name: string) {
+    const { investigate: domain } = await import(
+      new URL("../scripts/lib/investigate.mjs", import.meta.url).href
+    );
+
+    if (ws.scope !== "." && ["changes", "sweep", "recon"].includes(name)) throw new CliError("denied");
+    const scoped = ws.scope !== ".";
+    const terms =
+      question.match(
+        /--[a-zA-Z0-9_-]+|primary|secondary|disabled|hover|字体|字号|间距|圆角|阴影|透明度|动效|描边|模糊/gi,
+      ) ?? [];
+    return (await domain(scoped ? await ws.resolve(ws.scope) : ws.root, name, {
+      ...(scoped ? { scope: "." } : options),
+      signal,
+      ...(name === "design"
+        ? { spec: options.spec, designFilter: terms.length === 1 ? terms[0] : undefined }
+        : {}),
+      parseCache: options.pageSession?.parseCache,
+      completed: options.pageSession?.progress?.completed,
+      shown: options.pageSession?.shown,
+      interactions:
+        /弹窗|右键|权限|浮层|隐藏交互|隐藏状态|下拉菜单|提示框|消息提示|空状态|加载中|加载失败|异常状态|懒加载|禁用|context menu|permission|dialog|loading|empty state/i.test(
+          question,
+        ),
+      includeOverview: /梳理|理解产品|产品结构|页面结构|overview/i.test(question),
+    })) as Observation;
+  }
+  const inFlight = new Map<string, Promise<Observation>>();
+  async function prepare({ call: { name }, args }: Request) {
+    if (review) {
+      if (name === "read_file") return { source: await ws.lookup(String(args.handle)) };
+      return { reviewed: await review.inspect(name, args) };
+    }
+    if (name === "read") return { window: await ws.lines(String(args.handle), Number(args.page)) };
+    if (discovery.some((tool) => tool === name)) return { search: await search(name, args) };
+    if (Object.hasOwn(domains, name)) {
+      if (!inFlight.has(name)) inFlight.set(name, runDomain(name));
+      try {
+        return { domain: await inFlight.get(name)! };
+      } catch {
+        signal.throwIfAborted();
+        return { unavailable: true };
+      }
+    }
+    if (name === "git_status" || name === "git_diff") {
+      try {
+        if (name === "git_status") return { files: await ws.gitStatus() };
+        return { diff: await ws.gitDiff(args.area === "staged", Number(args.page)) };
+      } catch {
+        signal.throwIfAborted();
+        return { unavailable: true };
+      }
+    }
+    return {};
+  }
+  let prepared: Awaited<ReturnType<typeof prepare>>[] = [];
   let groupProgress = false;
+  const excerpts: { file: string; lines: string[] }[] = [];
   let citationRetry = false;
   let rangeRetry = false;
+  let patternRetry = false;
   for (let round = 0; round <= task.limit; round++) {
     signal.throwIfAborted();
     if (!pending.length) {
@@ -322,17 +360,35 @@ async function investigate(
       const summarizing =
         !!review &&
         observations.some((o) => o.tool === "read_file" && o.counts.lines) &&
-        (citationRetry || round >= limit - 1 || provider.spent >= (options.maxTokens ?? 16000) * 0.5);
+        (citationRetry ||
+          round >= limit - 1 ||
+          provider.remaining <=
+            Math.max(1024, Math.ceil(Buffer.byteLength(JSON.stringify(messages)) / 3) * 2) ||
+          provider.spent >= (options.maxTokens ?? 16000) * 0.5);
       try {
-        const input: Message[] = [...messages];
-        if (summarizing)
-          input.push({
-            role: "user",
-            content:
-              "Summarize the available evidence now. Use [E2:4] format with actual read_file receipt IDs and lines, state unresolved gaps.",
-          });
+        // At the budget boundary give the writer only already disclosed
+        // lines. Replaying a tool transcript with tools disabled can prompt
+        // providers to emit another call as prose instead of citing sources.
+        const input: Message[] = summarizing
+          ? [
+              { role: "system", content: await loadInstructions("source-summary") },
+              {
+                role: "user",
+                content: JSON.stringify({
+                  question,
+                  previous,
+                  ...compactExcerpts(excerpts, provider.remaining),
+                }),
+              },
+            ]
+          : compactTranscript(messages, provider.remaining);
         reply = await provider.generate(
-          { model, messages: input, tools: summarizing ? [] : tools.definitions() },
+          {
+            model,
+            messages: input,
+            tools: summarizing ? [] : tools.definitions(),
+            parallel: !initial && !action && !summarizing,
+          },
           signal,
         );
       } catch (e) {
@@ -398,6 +454,25 @@ async function investigate(
         } catch (error) {
           if (!(error instanceof CliError) || error.code !== "denied") throw error;
           if (grouped) return rejectCall(invalidGroup);
+          if (
+            !patternRetry &&
+            round < limit - 1 &&
+            ["regex", "glob"].includes(call.name) &&
+            tools.definitions().some((t) => t.name === call.name)
+          ) {
+            patternRetry = true;
+            const feedback = {
+              error:
+                "Expected a valid RE2 pattern or relative glob in query and a zero-based numeric page. Retry with a new ID or use literal search.",
+            };
+            task.record(call, {}, fingerprint(feedback), "partial", feedback);
+            messages.push(...(reply.reasoning ?? []), call, {
+              role: "result",
+              id: call.id,
+              output: JSON.stringify(feedback),
+            });
+            break;
+          }
           const known = tools.definitions().find((tool) => tool.name === call.name);
           return rejectCall(known ? known.name + " 的参数不符合要求。" : "模型请求的工具在当前阶段不可用。");
         }
@@ -421,22 +496,54 @@ async function investigate(
           }
           args.end = Math.min(Number(args.end), Number(args.start) + 39);
         }
-        if (typeof args.handle === "string" && !ws.hasHandle(args.handle))
+        if (
+          typeof args.handle === "string" &&
+          (!ws.hasHandle(args.handle) || (review && !review.canRead(args.handle)))
+        )
           return rejectCall(grouped ? invalidGroup : call.name + " 引用了本轮未返回的源码位置。");
         if (typeof args.query === "string" && !args.query.trim() && call.name !== "files")
           return rejectCall(grouped ? invalidGroup : call.name + " 缺少有效的搜索内容。");
         pending.push({ call, args });
       }
       if (!pending.length) continue;
+      if (grouped || ["git_status", "git_diff"].includes(pending[0].call.name)) {
+        inFlight.clear();
+        prepared = await parallelReads(pending, prepare, signal);
+      }
       messages.push(...(reply.reasoning ?? []), ...reply.calls);
     }
     const { call, args } = pending.shift()!;
+    const readyRead = prepared.shift();
     const name = call.name;
     if (name !== "read") options.notice("正在执行 " + name + "…");
     let result: Observation | undefined;
     let summary: Record<string, unknown> = {};
-    if (review) {
-      ({ result, summary } = await review.inspect(name, args));
+    if (readyRead?.unavailable) {
+      result = {
+        tool: name,
+        status: "blocked",
+        message: "无法在当前范围读取，请核对项目与工具输入。",
+        counts: {},
+        evidence: [],
+        omitted: 0,
+      };
+    } else if (review) {
+      ({ result, summary } = readyRead?.reviewed ?? (await review.inspect(name, args, readyRead?.source)));
+    } else if (name === "task_list") {
+      const list = task.list();
+      summary = { ...list, remainingTokens: provider.remaining };
+      result = {
+        tool: name,
+        status: "static",
+        message:
+          "计划 " +
+          list.steps.map((s) => s.operation).join(" → ") +
+          "。待核实 " +
+          (list.gaps.join("、") || "暂无记录"),
+        counts: { steps: list.steps.length, remaining: list.remaining },
+        evidence: [],
+        omitted: 0,
+      };
     } else if (name === "plan") {
       const aliases = new Map<string, Operation>([
         ["trace_color", "inspect"],
@@ -461,6 +568,7 @@ async function investigate(
         summary = { steps };
       }
     } else if (name === "assets") {
+      proposal = undefined;
       if (ws.scope !== ".") return need("清理前须核查完整项目。");
       const { inspectAsset } = await import(new URL("../scripts/lib/autonomy.mjs", import.meta.url).href);
       try {
@@ -474,9 +582,10 @@ async function investigate(
       const { executePlan } = await import(new URL("../scripts/lib/autonomy.mjs", import.meta.url).href);
       result = await executePlan(ws.root, proposal, action, options.approve, signal, options.home);
     } else if (name === "consumers" || name === "preview") {
+      if (name === "preview") proposal = undefined;
       const token = args.token === "current" ? selection?.token : String(args.token);
       if (
-        ws.scope !== "." ||
+        (name === "preview" && ws.scope !== ".") ||
         !token ||
         !/^--[\w-]+$/.test(token) ||
         (token !== selection?.token && !question.match(/--[\w-]+/g)?.includes(token))
@@ -512,22 +621,35 @@ async function investigate(
           };
         }
       } else {
-        const lib = await import(new URL("../scripts/lib/coverage.mjs", import.meta.url).href);
-        const inv = await lib.inventory(ws.root);
-        const reverse = lib.trace(inv, token);
-        const shown = reverse.usages.slice(0, 40);
-        const rows = [...shown, ...inv.gaps, ...reverse.usages.slice(shown.length)];
-        const count = reverse.usages.length;
-        result = {
-          tool: name,
-          status: inv.gaps.length || !count ? "partial" : "static",
-          message:
-            token +
-            (count ? " 仍有引用，建议保留，不能直接删除。" : " 未找到静态引用，仍需核查公共契约与实景。"),
-          counts: { usages: count, definitions: reverse.definitions.length, gaps: inv.gaps.length },
-          evidence: rows.slice(0, 50),
-          omitted: Math.max(0, rows.length - 50),
-        };
+        const { tokenImpact, formatImpact } = await import(
+          new URL("../scripts/lib/token-impact.mjs", import.meta.url).href
+        );
+        try {
+          const names = question.match(/--[\w-]+/g) ?? [];
+          const to = names.length === 2 && names[0] === token && names[1] !== token ? names[1] : undefined;
+          const report = await tokenImpact(await ws.resolve(ws.scope), token, {
+            spec: options.spec,
+            signal,
+            partialScope: ws.scope !== ".",
+            to,
+          });
+          const rows = [...report.paths, ...report.unowned, ...report.gaps];
+          summary = { decision: report.decision, comparison: report.comparison?.decision };
+          result = {
+            tool: name,
+            status:
+              report.counts.gaps || report.counts.unowned || report.counts.exclusions || !report.counts.usages
+                ? "partial"
+                : "static",
+            message: formatImpact(report),
+            counts: report.counts,
+            evidence: rows.slice(0, 50),
+            omitted: Math.max(0, rows.length - 50),
+          };
+        } catch {
+          signal.throwIfAborted();
+          return need("无法完成反查，请核对调查范围和源码版本。");
+        }
       }
     } else if (name === "snippet") {
       const { hits } = await ws.lines(String(args.handle), 0);
@@ -570,19 +692,10 @@ async function investigate(
         summary.hasToken = !!token;
       }
     } else if (Object.hasOwn(domains, name)) {
-      const { investigate: domain } = await import(
-        new URL("../scripts/lib/investigate.mjs", import.meta.url).href
-      );
       try {
-        if (ws.scope !== "." && ["changes", "sweep", "recon"].includes(name)) throw new CliError("denied");
-        const scoped = ws.scope !== ".";
-        result = (await domain(scoped ? await ws.resolve(ws.scope) : ws.root, name, {
-          ...(scoped ? { scope: "." } : options),
-          parseCache: options.pageSession?.parseCache,
-          completed: options.pageSession?.progress?.completed,
-          interactions: /弹窗|右键|权限|浮层|context menu|permission|dialog/i.test(question),
-          includeOverview: /梳理|理解产品|产品结构|页面结构|overview/i.test(question),
-        })) as Observation;
+        result = readyRead?.domain ?? (await runDomain(name));
+        result = structuredClone(result);
+        if (name === "design" && result.design) summary = result.design;
         if (name === "map" && result.status !== "blocked") summary = await describePages(ws, result);
       } catch {
         signal.throwIfAborted();
@@ -595,8 +708,23 @@ async function investigate(
           omitted: 0,
         };
       }
+    } else if (name === "git_diff") {
+      const { rows, more } = readyRead?.diff ?? (await ws.gitDiff(args.area === "staged", Number(args.page)));
+      const totals = rows.reduce(
+        (sum, r) => ({ added: sum.added + (r.added ?? 0), removed: sum.removed + (r.removed ?? 0) }),
+        { added: 0, removed: 0 },
+      );
+      result = {
+        tool: name,
+        status: more ? "partial" : "static",
+        message: args.area === "staged" ? "已暂存源码差异" : "未暂存源码差异",
+        counts: { files: rows.length, ...totals },
+        evidence: rows,
+        omitted: Number(more),
+      };
+      summary = { area: args.area, more, changes: rows.map(({ added, removed }) => ({ added, removed })) };
     } else if (name === "git_status") {
-      const files = await ws.gitStatus();
+      const files = readyRead?.files ?? (await ws.gitStatus());
       result = {
         tool: name,
         status: "static",
@@ -609,15 +737,14 @@ async function investigate(
       target = await ws.target(String(args.handle));
       summary = { selected: true };
     } else {
-      if (!["files", "search", "references", "locate", "read"].includes(name)) throw new CliError("denied");
+      if (name !== "locate" && name !== "read" && !discovery.some((tool) => tool === name))
+        throw new CliError("denied");
       const window =
         name === "read"
-          ? await ws.readWindow(String(args.handle), Number(args.page))
-          : await ws.search(
-              String(args.query),
-              Number(args.page),
-              name as "files" | "search" | "references" | "locate",
-            );
+          ? readyRead?.window
+            ? ws.consume(readyRead.window)
+            : await ws.readWindow(String(args.handle), Number(args.page))
+          : (readyRead?.search ?? (await search(name, args)));
       const { hits, more, skipped } = window;
       if (name === "read" && !hits.length) {
         // One opportunity to change direction. Do not repeat evidence or
@@ -677,7 +804,10 @@ async function investigate(
       }
     }
     if (name !== "execute") signal.throwIfAborted();
-    const local = result ?? (name === "trace_color" ? trace : undefined) ?? summary;
+    const local =
+      name === "task_list"
+        ? { revision: summary.revision, receipts: summary.receipts }
+        : (result ?? (name === "trace_color" ? trace : undefined) ?? summary);
     const evidence = task.record(
       call,
       args,
@@ -699,21 +829,23 @@ async function investigate(
       review.record(evidence, result);
       if (name === "read_file") {
         const lines = summary.lines as { line: number; text: string; truncated: boolean }[];
-        summary.lines = lines.map(
+        const numbered = lines.map(
           (l) => "[" + evidence + ":" + l.line + "] " + l.text + (l.truncated ? "…" : ""),
         );
+        summary.lines = numbered;
+        if (numbered.length) excerpts.push({ file: String(summary.file), lines: numbered });
       }
     }
     receipts.set(evidence, claims);
-    summary.claims = Object.keys(claims);
+    summary.claims = Object.keys(claims).map((key) => evidence + "." + key);
     if (name === "trace_color" && trace && summary.evidence) {
       const rows = summarizeTrace(trace).evidence;
       summary.finalReply = { focus: "source", evidence: rows.map((row) => row.id) };
-    } else if (["map", "init", "consumers", "read"].includes(name)) {
+    } else if (["map", "design", "init", "consumers", "read"].includes(name)) {
       summary.finalReply = "DONE";
     }
     if (result) {
-      if (["map", "consumers"].includes(name) && result.status !== "blocked") {
+      if (["map", "design", "consumers"].includes(name) && result.status !== "blocked") {
         detailedReceipts.add(evidence);
         observations.push({ ...result, message: "[" + evidence + "] " + result.message });
       } else observations.push(result);
@@ -765,7 +897,13 @@ export async function askAgent(
     options.timeoutMs ?? (options.execute ? 900000 : 60000),
   );
   try {
-    const meter = budgetProvider(provider, options.maxTokens ?? 16000, !options.session, options.maxUSD);
+    const meter = budgetProvider(
+      provider,
+      options.maxTokens ?? 16000,
+      !options.session,
+      options.maxUSD,
+      options.maxTokens !== undefined,
+    );
     const result = await investigate({ ...options, endpoint }, model, meter, controller.signal, question, at);
     return { ...result, usage: meter.usage };
   } catch (error) {
@@ -806,12 +944,20 @@ export async function chat(
   const workspace = await Workspace.open(options.root, scope, options.signal ?? new AbortController().signal);
   const directory = await workspace.resolve(scope);
   const memory = await projectMemory(directory, auth.url, deps?.home);
-  const pageSession: NonNullable<Investigation["pageSession"]> = { parseCache: new Map() };
+  const shown = new Set<string>();
+  const pageSession: NonNullable<Investigation["pageSession"]> = { parseCache: new Map(), shown };
+  function markShown(row: Observation) {
+    for (const key of row.shown ?? []) shown.add(key);
+  }
   const history: Message[] = [];
   let selection: Selection | undefined;
-  // Only version identifiers survive between processes. Never use a saved
-  // path or task as authority to read, share or execute anything.
-  async function surveyBatch(advance: boolean, filter?: string) {
+  // Notes remain local and never authorize a read, a write or model context.
+  let notes: PageNote[] = [];
+  let lastTask: Result["task"];
+  const viewed = new Map<string, string>();
+  const tokenChecks = new Map<string, { token: string; revision: string; lines: string[] }>();
+  const verified = new Map<string, { revision: string; checklist: NonNullable<Observation["checklist"]> }>();
+  async function surveyBatch(advance: boolean, filter?: string, displayMap = true, gapsOnly = false) {
     const { investigate: domain } = await import(
       new URL("../scripts/lib/investigate.mjs", import.meta.url).href
     );
@@ -819,18 +965,41 @@ export async function chat(
     if ((await ws.resolve(scope)) !== directory) throw new CliError("stale");
     const row: Observation = await domain(directory, "map", {
       advance: true,
+      gapsOnly,
       knowledge: filter !== undefined,
+      allowed: (file: string) => {
+        try {
+          return !!safeScope(file);
+        } catch {
+          return false;
+        }
+      },
+      shown,
       completed: pageSession.progress?.completed,
       parseCache: pageSession.parseCache,
     });
     if (!row.progress) throw new CliError("stale");
-    if (advance && row.progress.completed.length < row.progress.total) await describePages(ws, row);
+    if (gapsOnly) row.message = ["静态缺口 " + row.counts.gaps + " 处", ...gapLines(row, scope)].join("\n");
+    else if (advance && row.progress.completed.length < row.progress.total) await describePages(ws, row);
     else row.message = progressText(row.progress);
-    if (filter !== undefined) row.message += "\n" + knowledgeReport(row, scope, filter);
+    if (displayMap && row.knowledge)
+      for (const page of row.knowledge) {
+        const id = pageId(page.entry),
+          result = verified.get(id);
+        if (result?.revision === page.revision) page.checklist = result.checklist;
+        else if (result) {
+          verified.delete(id);
+          tokenChecks.delete(id);
+          row.message += "\n页面已变化，实景记录已停用。";
+        }
+      }
+    if (filter !== undefined && displayMap)
+      row.message += "\n" + knowledgeReport(row, scope, filter, notes, viewed);
     if (row.progress.invalidated) {
       history.length = 0;
       selection = undefined;
     }
+    markShown(row);
     pageSession.progress = row.progress;
     return row;
   }
@@ -848,11 +1017,18 @@ export async function chat(
   }
   if (options.resume) {
     pageSession.progress = await memory.checkpoint();
+    notes = await memory.notes();
+    for (const key of await memory.shown()) shown.add(key);
     try {
       history.push(...(await memory.resume()));
       selection = await memory.selection();
     } catch (error) {
-      if (!(error instanceof CliError) || error.code !== "stale" || !pageSession.progress) throw error;
+      if (
+        !(error instanceof CliError) ||
+        error.code !== "stale" ||
+        (!pageSession.progress && !shown.size && !notes.length)
+      )
+        throw error;
       history.length = 0;
       options.notice("项目已变化，原对话与选中目标未恢复。正在重新核对页面及依赖。");
     }
@@ -862,6 +1038,7 @@ export async function chat(
   let grant: Investigation[typeof sourcePermission];
   const sourceHistory: Message[] = [];
   const revoke = () => {
+    lastTask = undefined;
     grant = undefined;
     sourceHistory.length = 0;
   };
@@ -869,17 +1046,23 @@ export async function chat(
   const decisions = new Map<string, { choice: string; reason: string }>();
   const clearDecisions = () => {
     pageSession.progress = undefined;
+    lastTask = undefined;
     pageSession.parseCache.clear();
+    shown.clear();
+    notes = [];
+    viewed.clear();
+    verified.clear();
+    tokenChecks.clear();
     revoke();
     scopes.clear();
     decisions.clear();
     selection = undefined;
   };
   const flush = async () => {
-    if (remember) await memory.save(history, selection, pageSession.progress);
+    if (remember) await memory.save(history, selection, pageSession.progress, notes, [...shown]);
   };
   const help =
-    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/knowledge 查看页面地图，/progress 查看进度，/next 继续，/pause 保存退出，/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
+    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/token --变量名 反查使用路径，/asset inspect 名称 调查废弃资产，/migrate preview --旧变量 --新变量 --url 本机地址 预览迁移，/design [关键词] 查看设计系统，/knowledge 查看页面地图，/verify-page 页面ID 清单.json 本地验证，/note 页面、功能或状态ID 说明 添加本地备注，/progress 查看进度，/tasks 查看上轮计划与回执，/gaps 继续查看缺口，/next 继续，/pause 保存退出，/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
   const ready = stripVTControlCharacters(`只读会话已启动，当前项目为 ${options.root}。等待你的下一条指令。
 ${help}`);
   options.notice(ready);
@@ -897,6 +1080,68 @@ ${help}`);
     }
     if (/^(?:cd\s+|npm\s+run\s+build\b|node\s+\S*dist\/cli\.js\b)/.test(question)) {
       options.notice("已在 Govern UI 会话中，请直接输入问题。要运行终端命令，请先输入 /exit。");
+      continue;
+    }
+    if (/^\/asset(?:\s|$)/.test(question)) {
+      if (scope !== "." || grant) {
+        options.notice("资产清理调查需要完整项目范围的匿名会话，未扩大范围。");
+        continue;
+      }
+      try {
+        const { assetCommand } = await import(
+          new URL("../scripts/lib/asset-command.mjs", import.meta.url).href
+        );
+        const result = await assetCommand(directory, question.split(/\s+/).slice(1), {
+          approve: options.approve,
+          signal: options.signal,
+          home: deps?.home,
+        });
+        options.notice(stripVTControlCharacters(JSON.stringify(result, null, 2)));
+        if (["deleted", "restored", "recovery-required"].includes(result.status)) {
+          selection = undefined;
+          history.length = 0;
+          verified.clear();
+          tokenChecks.clear();
+          pageSession.progress = undefined;
+          pageSession.parseCache.clear();
+          scopes.clear();
+          decisions.clear();
+        }
+      } catch {
+        options.notice(
+          "操作已停止。请核对项目、授权和备份。用法 /asset inspect 名称、/asset delete 名称 --plan 预览指纹、/asset status|restore 备份号。",
+        );
+      }
+      continue;
+    }
+    if (/^\/migrate(?:\s|$)/.test(question)) {
+      if (scope !== "." || grant) {
+        options.notice("迁移需要完整项目范围的匿名会话。源码调查权限仅用于只读调查。");
+        continue;
+      }
+      try {
+        const { migration } = await import(new URL("../scripts/lib/migration.mjs", import.meta.url).href);
+        const result = await migration(directory, question.split(/\s+/).slice(1), {
+          approve: options.approve,
+          signal: options.signal,
+          home: deps?.home,
+        });
+        options.notice(stripVTControlCharacters(JSON.stringify(result, null, 2)));
+        if (result.action === "apply" && result.status !== "blocked") {
+          selection = undefined;
+          history.length = 0;
+          pageSession.progress = undefined;
+          pageSession.parseCache.clear();
+          verified.clear();
+          tokenChecks.clear();
+          scopes.clear();
+          decisions.clear();
+        }
+      } catch {
+        options.notice(
+          "用法 /migrate preview|verify|apply --旧变量 --新变量 --url 本机地址 [--only 1,3] [--plan 预览指纹]。请核对参数和项目状态。",
+        );
+      }
       continue;
     }
     if (question === "/source") {
@@ -947,9 +1192,114 @@ ${help}`);
         options.notice("源码调查不能保存。输入 /revoke 撤销后可保存普通会话。");
         continue;
       }
-      await memory.save(history, selection, pageSession.progress);
+      await memory.save(history, selection, pageSession.progress, notes, [...shown]);
       options.notice("已保存普通会话和页面进度。用相同项目、范围和服务端点加 --resume 恢复。");
       break;
+    }
+    if (/^\/verify-page(?:\s|$)/.test(question)) {
+      const match = question.match(/^\/verify-page ([a-f0-9]{16}) (.+\.json)$/);
+      if (grant || !match || !viewed.has(match[1])) {
+        options.notice("请在匿名模式先用 /knowledge 查看页面，再输入 /verify-page 页面ID 范围内清单.json。");
+        continue;
+      }
+      const [, id, file] = match;
+      try {
+        const { projectJson } = await import(new URL("../scripts/lib/investigate.mjs", import.meta.url).href);
+        const { pagePlan, verifyPage } = await import(
+          new URL("../scripts/lib/page-verification.mjs", import.meta.url).href
+        );
+        const current = async () =>
+          (await surveyBatch(false, id, false)).knowledge?.find((p) => pageId(p.entry) === id);
+        const page = await current();
+        if (!page || page.revision !== viewed.get(id)) throw new CliError("stale");
+        const manifest = await projectJson(directory, safeScope(file));
+        const impactForPage = async () => {
+          if (manifest.token === undefined) return;
+          const { tokenImpact } = await import(
+            new URL("../scripts/lib/token-impact.mjs", import.meta.url).href
+          );
+          return tokenImpact(directory, manifest.token, {
+            spec: options.spec,
+            partialScope: scope !== ".",
+            signal: options.signal,
+          });
+        };
+        const impact = await impactForPage();
+        const plan = pagePlan(page, manifest, impact);
+        options.notice(
+          stripVTControlCharacters(
+            "本地验证 " +
+              page.entry +
+              " · 仅允许同源 GET/HEAD，操作可能影响本地页面。请核对网址、角色、数据、步骤和不适用依据。\n" +
+              (impact ? "将仅在临时浏览器中替换 " + impact.token + " 以验证绑定。\n" : "") +
+              JSON.stringify(manifest.cases, null, 2),
+          ),
+        );
+        if (
+          (
+            await options.prompt("输入 VERIFY 执行本次清单，其他输入取消 › ", false, options.signal)
+          ).trim() !== "VERIFY"
+        ) {
+          options.notice("已取消本次页面验证。");
+          continue;
+        }
+        const result = await verifyPage(page, plan, options.signal);
+        if ((await current())?.revision !== page.revision) throw new CliError("stale");
+        if (impact && (await impactForPage()).revision !== impact.revision) throw new CliError("stale");
+        tokenChecks.delete(id);
+        if (impact)
+          tokenChecks.set(id, {
+            token: impact.token,
+            revision: impact.revision,
+            lines: result.checklist
+              .filter((r: { detail?: string }) => r.detail?.includes(impact.token + " · "))
+              .map((r: { detail: string; state: string }) => r.state + " · " + r.detail),
+          });
+        verified.set(id, { revision: page.revision, checklist: result.checklist });
+        options.notice((await surveyBatch(false, id)).message);
+      } catch {
+        options.signal?.throwIfAborted();
+        options.notice(
+          "页面或清单无效、版本变化或浏览器不可用。请核对 /knowledge、清单和 Playwright，本次未采纳结果。",
+        );
+      }
+      continue;
+    }
+    if (/^\/note(?:\s|$)/.test(question)) {
+      const match = question.match(/^\/note ([a-f0-9]{16}) ([^\x00-\x1f]{1,300})$/);
+      if (grant || !match || !viewed.has(match[1])) {
+        options.notice(
+          "请在匿名模式用 /knowledge 查看页面，再用 /note 页面、功能或状态ID 说明（最多 300 字）。",
+        );
+        continue;
+      }
+      const [, id, note] = match;
+      let row: Observation;
+      try {
+        row = await surveyBatch(false, id, false);
+      } catch {
+        options.signal?.throwIfAborted();
+        options.notice("无法重新核对页面，未更改备注。");
+        continue;
+      }
+      const page = row.knowledge?.find((p) => pageId(p.entry) === id);
+      const features = row.knowledge?.flatMap((p) => p.features) ?? [];
+      const feature =
+        features.find((f) => f.id === id) ?? features.flatMap((f) => f.variants).find((v) => v.id === id);
+      const revision = feature?.revision ?? page?.revision;
+      if (!revision || revision !== viewed.get(id)) {
+        options.notice("页面证据已变化，请重新 /knowledge 核对后再记录。");
+        continue;
+      }
+      const others = notes.filter((n) => n.id !== id);
+      if (others.length >= 500) {
+        options.notice("本地备注已达 500 条。");
+        continue;
+      }
+      notes = [...others, { id, revision, note, parts: feature?.parts }];
+      await flush();
+      options.notice(remember ? "已保存本地备注。" : "已记录到本次会话，/save 或 /pause 后可恢复。");
+      continue;
     }
     const knowledge = question.match(/^\/knowledge(?:\s+(.+))?$/);
     const pendingPages =
@@ -959,6 +1309,7 @@ ${help}`);
       !last || (last.role === "assistant" && last.content.split(" ")[0].split(",").includes("map"));
     if (
       knowledge ||
+      question === "/gaps" ||
       question === "/next" ||
       question === "/progress" ||
       (!grant && pendingPages && question === "继续" && followingMap) ||
@@ -974,6 +1325,8 @@ ${help}`);
         const row = await surveyBatch(
           !knowledge && question !== "/progress",
           knowledge ? (knowledge[1] ?? "") : undefined,
+          true,
+          question === "/gaps",
         );
         options.notice(stripVTControlCharacters(row.message));
       } catch {
@@ -982,6 +1335,69 @@ ${help}`);
         continue;
       }
       await flush();
+      continue;
+    }
+    if (/^\/token(?:\s|$)/.test(question)) {
+      const match = question.match(/^\/token\s+(--[\w-]+)(?:\s+--to\s+(--[\w-]+))?$/);
+      if (!match) {
+        options.notice("用法 /token --变量名 [--to --目标变量]");
+        continue;
+      }
+      try {
+        if ((await workspace.resolve(scope)) !== directory) throw new CliError("stale");
+        const { tokenImpact, formatImpact } = await import(
+          new URL("../scripts/lib/token-impact.mjs", import.meta.url).href
+        );
+        const report = await tokenImpact(directory, match[1], {
+          spec: options.spec,
+          partialScope: scope !== ".",
+          to: match[2],
+          signal: options.signal,
+        });
+        options.notice(formatImpact(report));
+        for (const [id, check] of tokenChecks)
+          if (check.token === report.token) {
+            if (check.revision !== report.revision) {
+              tokenChecks.delete(id);
+              verified.delete(id);
+              options.notice("来源已变化，旧 Token 实景证据已停用。");
+            } else options.notice(stripVTControlCharacters(["本次会话实景回执", ...check.lines].join("\n")));
+          }
+      } catch {
+        options.signal?.throwIfAborted();
+        options.notice("无法反查，请核对变量名、调查范围和源码版本。");
+      }
+      continue;
+    }
+    const design = question.match(/^\/design(?:\s+(.+))?$/);
+    if (design) {
+      try {
+        if ((await workspace.resolve(scope)) !== directory) throw new CliError("stale");
+        const { designSystem, formatDesign } = await import(
+          new URL("../scripts/lib/design.mjs", import.meta.url).href
+        );
+        const report = await designSystem(directory, {
+          signal: options.signal,
+          spec: options.spec,
+        });
+        options.notice(formatDesign(report, design[1]));
+      } catch {
+        options.signal?.throwIfAborted();
+        options.notice("无法核对设计系统，请检查调查范围和规范文件。");
+      }
+      continue;
+    }
+    if (question === "/tasks") {
+      if (!lastTask) options.notice("暂无本次会话的任务记录。");
+      else
+        options.notice(
+          [
+            "计划 " + (lastTask.plans.at(-1)?.join(" → ") || "未设置"),
+            ...lastTask.steps.map((s) => s.evidence + " · " + s.tool + " · " + s.status),
+            "工具缺口 " + (lastTask.gaps.join("、") || "无"),
+            "工具步数 " + lastTask.budget.attempted + "/" + lastTask.budget.limit + " · " + lastTask.stop,
+          ].join("\n"),
+        );
       continue;
     }
     if (question === "/usage") {
@@ -997,8 +1413,10 @@ ${help}`);
       continue;
     }
     if (question === "/undo") {
+      lastTask = undefined;
       history.splice(-2);
       pageSession.progress = undefined;
+      shown.clear();
       selection = undefined;
       await flush();
       continue;
@@ -1097,9 +1515,11 @@ ${help}`);
     }
     if (!grant) {
       for (const row of result.observations ?? []) {
+        markShown(row);
         if (row.progress && (!row.interactions || row.includeOverview)) pageSession.progress = row.progress;
       }
     }
+    lastTask = result.task;
     display(result);
     if (grant) {
       if (result.observations?.some((o) => o.tool === "read_file")) {

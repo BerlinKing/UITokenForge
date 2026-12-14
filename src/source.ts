@@ -1,5 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
-import { Registry, type Args } from "./registry.js";
+import { discovery, type SearchMode } from "./discovery.js";
+import { Registry, registerDiscovery, type Args } from "./registry.js";
 import { Workspace } from "./workspace.js";
 import { CliError } from "./provider.js";
 import type { Observation } from "./survey.js";
@@ -24,6 +25,7 @@ export function sourceTools() {
     "Read up to 40 numbered lines from a returned handle, start at absolute line 1 or later.",
     { handle: "text", start: "line", end: "line" },
   );
+  registerDiscovery(r);
   return r;
 }
 
@@ -37,9 +39,13 @@ export class SourceReview {
 
   constructor(private ws: Workspace) {}
 
+  canRead(handle: string) {
+    return this.allowed.has(handle);
+  }
   async inspect(
     name: string,
     args: Args,
+    prepared?: Awaited<ReturnType<Workspace["lookup"]>>,
   ): Promise<{ result: Observation; summary: Record<string, unknown> }> {
     if (name === "list_directory") {
       const { items, more } = await this.ws.listDirectory(String(args.directory), Number(args.page));
@@ -57,8 +63,13 @@ export class SourceReview {
       };
     }
     if (name !== "read_file") {
-      if (name !== "files" && name !== "search" && name !== "references") throw new CliError("denied");
-      const { hits, more, skipped } = await this.ws.search(String(args.query), Number(args.page), name);
+      if (!discovery.some((n) => n === name)) throw new CliError("denied");
+      const { hits, more, skipped } = await this.ws.search(
+        String(args.query),
+        Number(args.page),
+        name as SearchMode,
+        args.handle as string | undefined,
+      );
       const items = hits
         .filter((h) => !sensitive.test(h.file))
         .map(({ file, line, handle }) => {
@@ -81,7 +92,7 @@ export class SourceReview {
       start = Number(args.start),
       end = Number(args.end);
     if (!this.allowed.has(handle) || end < start || end - start >= 40) throw new CliError("denied");
-    const { file, text } = await this.ws.lookup(handle);
+    const { file, text } = prepared ?? (await this.ws.lookup(handle));
     if (
       sensitive.test(text) ||
       [process.env.GOVERN_UI_COMPAT_KEY, process.env.OPENAI_API_KEY, process.env.ANTHROPIC_API_KEY].some(

@@ -11,13 +11,15 @@ export interface ModelRequest {
   messages: Message[];
   tools: { name: string; description: string; parameters: Record<string, unknown> }[];
   forceTool?: string;
+  parallel?: boolean;
+  maxOutputTokens?: number;
 }
 
 export interface ModelReply {
   text: string;
   calls: Extract<Message, { role: "call" }>[];
   reasoning?: ReasoningItem[];
-  usage?: { input: number; output: number };
+  usage?: Usage;
 }
 
 export interface Provider {
@@ -47,7 +49,28 @@ const errors = {
   args: "参数无效。请查看 govern-ui --help。请勿在命令行传入密钥。",
 };
 
+export type Usage = {input:number;output:number;cached?:number;cacheWrite?:number};
+
+// Normalize only counters reported by the provider. Cache reads are part of
+// prompt_tokens for compatible APIs and separate inputs on Anthropic.
+export function reportedUsage(body:unknown,kind:"openai"|"anthropic"|"compatible"): Usage|undefined {
+  if(!record(body)||!record(body.usage)) return;
+  const u=body.usage;
+  const compatible=kind==="compatible",claude=kind==="anthropic";
+  const input=u[compatible?"prompt_tokens":"input_tokens"];
+  const output=u[compatible?"completion_tokens":"output_tokens"];
+  const detail=u[compatible?"prompt_tokens_details":"input_tokens_details"];
+  const cached=(claude?u.cache_read_input_tokens:(record(detail)?detail.cached_tokens:undefined)??u.prompt_cache_hit_tokens)??0;
+  const write=claude?u.cache_creation_input_tokens??0:0;
+  const valid=(n:unknown):n is number=>typeof n==="number"&&Number.isSafeInteger(n)&&n>=0;
+  if(!valid(input)||!valid(output)||!valid(cached)||!valid(write))return;
+  const total=claude?input+cached+write:input;
+  if(!valid(total)||cached+write>total)return;
+  return {input:total,output,...(cached?{cached}:{}),...(write?{cacheWrite:write}:{})};
+}
+
 export class CliError extends Error {
+  usage?: Usage;
   constructor(readonly code: keyof typeof errors) {
     super(errors[code]);
   }
@@ -85,11 +108,8 @@ function decode(body: unknown): ModelReply {
       }
     }
   }
-  const usage = body.usage;
-  if (record(usage) && typeof usage.input_tokens === "number" && typeof usage.output_tokens === "number" &&
-      Number.isSafeInteger(usage.input_tokens) && Number.isSafeInteger(usage.output_tokens)) {
-    reply.usage = { input: usage.input_tokens, output: usage.output_tokens };
-  }
+  const usage = reportedUsage(body,"openai");
+  if(usage)reply.usage=usage;
   return reply;
 }
 
@@ -106,22 +126,27 @@ export function openAI(key: string, send = fetch, timeoutMs = 30000): Provider {
           method: "POST", redirect: "error", signal: controller.signal,
           headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
           body: JSON.stringify({
-            include: ["reasoning.encrypted_content"], parallel_tool_calls: false,
-            model: req.model, input: req.messages.map(encode), store: false,
+            include: ["reasoning.encrypted_content"], parallel_tool_calls: req.parallel ?? false,
+            model: req.model, input: req.messages.map(encode), store: false, max_output_tokens: req.maxOutputTokens,
             tools: req.tools.map(tool => ({ ...tool, type: "function", strict: true })),
             tool_choice: req.forceTool ? { type: "function", name: req.forceTool } : undefined,
           }),
         });
-        if (response.status === 401 || response.status === 403) throw new CliError("auth");
-        if (response.status === 429) throw new CliError("limit");
-        if (response.status === 408 || response.status === 504) throw new CliError("timeout");
-        if (response.status >= 500) throw new CliError("service");
-        if (!response.ok) {
-          const body: unknown = await response.json().catch(() => null);
-          const param = record(body) && record(body.error) ? body.error.param : null;
-          throw new CliError(typeof param === "string" && /^tool(s|_choice)/.test(param) ? "tools" : "invalid");
+        const body:unknown = await response.json().catch(()=>null);
+        try {
+          if (response.status === 401 || response.status === 403) throw new CliError("auth");
+          if (response.status === 429) throw new CliError("limit");
+          if (response.status === 408 || response.status === 504) throw new CliError("timeout");
+          if (response.status >= 500) throw new CliError("service");
+          if (!response.ok) {
+            const param = record(body) && record(body.error) ? body.error.param : null;
+            throw new CliError(typeof param === "string" && /^tool(s|_choice)/.test(param) ? "tools" : "invalid");
+          }
+          return decode(body);
+        } catch (e) {
+          if (e instanceof CliError) e.usage=reportedUsage(body,"openai");
+          throw e;
         }
-        return decode(await response.json());
       } catch (error) {
         if (signal?.aborted) throw new CliError("cancelled");
         if (controller.signal.aborted) throw new CliError("timeout");

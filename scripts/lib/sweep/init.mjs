@@ -53,6 +53,7 @@ async function walkRepo(root, current, out) {
       if (TEST_FILE_REGEX.test(rel)) continue;
       if (CSS_EXTS.has(ext)) out.cssFiles.push(rel);
       else if (CODE_EXTS.has(ext)) out.codeFiles.push(rel);
+      else if (/^\.(?:html?|vue|svelte|mdx?|json|ya?ml|astro)$/.test(ext)) out.extraFiles?.push(rel);
     }
   }
 }
@@ -135,9 +136,9 @@ export function detectModules(allFiles) {
   return { layout: "single-app", modules };
 }
 
-export async function inventoryFiles(root) {
+export async function inventoryFiles(root, extraFiles) {
   const files = { cssFiles: [], codeFiles: [], tailwindConfigs: [] };
-  await walkRepo(root, root, files);
+  await walkRepo(root, root, extraFiles ? {...files,extraFiles} : files);
   return files;
 }
 

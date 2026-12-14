@@ -5,7 +5,7 @@ import { digest } from "./coverage.mjs";
 
 // Commands come from a fixed list. A project script can still run arbitrary code.
 // Ask separately, show lifecycle hooks and never capture its output in the report.
-export async function engineering(inv, checks, approve) {
+export async function engineering(inv, checks, approve, signal) {
   if (!checks?.length) return [];
   if (!Array.isArray(checks) || !checks.every((n) => ["test", "build", "type-check"].includes(n)))
     throw Error("Invalid checks");
@@ -25,6 +25,7 @@ export async function engineering(inv, checks, approve) {
     try {
       await promisify(execFile)("npm", ["run", name], {
         cwd: inv.root,
+        signal,
         env: { PATH, HOME, TMPDIR, CI: "true" },
         timeout: 120000,
         maxBuffer: 4 * 1024 * 1024,

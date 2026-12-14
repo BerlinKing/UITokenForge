@@ -96,3 +96,37 @@ test("Anthropic keeps a group of tool uses and their matching results in two mes
  assert.deepEqual(body.messages[0].content.map(b=>b.id),ids);
  assert.deepEqual(body.messages[1].content.map(b=>b.tool_use_id),ids);
 });
+
+test("input reservation blocks an unaffordable request and caps the next output", async t=>{
+  const {budgetProvider}=await import("../../dist/survey.js");
+  for(const name of ["GOVERN_UI_INPUT_USD_PER_MILLION","GOVERN_UI_OUTPUT_USD_PER_MILLION"]){
+    const old=process.env[name];
+    t.after(()=>{if(old===undefined)delete process.env[name];else process.env[name]=old});
+    process.env[name]="1";
+  }
+  const requests=[];
+  const meter=budgetProvider({generate:async req=>{
+    requests.push(req);return {calls:[],text:"",usage:{input:100,output:70}};
+  }},16000,false,0.0002);
+  const req={model:"test",tools:[],messages:[{role:"user",content:"short"}]};
+  await meter.generate(req);
+  assert.ok(requests[0].maxOutputTokens>16 && requests[0].maxOutputTokens<200);
+  await assert.rejects(meter.generate(req),{code:"budget"});
+  assert.equal(requests.length,1);
+});
+
+test("compaction retains call pairs, recent results and whole lines from multiple sources",async ()=>{
+  const {compactTranscript,compactExcerpts}=await import("../../dist/context.js");
+  const rows=[1,2].flatMap(n=>[{role:"call",id:String(n),name:"read",arguments:"{}"},
+    {role:"result",id:String(n),output:JSON.stringify({receipt:"E"+n,counts:{lines:10},lines:"x".repeat(14000)})}]);
+  const out=compactTranscript(rows,4000);
+  assert.deepEqual(out.map(r=>r.id),["1","1","2","2"]);
+  assert.equal(JSON.parse(out[1].output).receipt,"E1");
+  assert.equal(JSON.parse(out[1].output).compacted,true);
+  assert.equal(out[3].output,rows[3].output);
+  const excerpts=[1,2].map(n=>({file:n+".tsx",lines:Array.from({length:40},(_,i)=>"[E"+n+":"+(i+1)+"] "+"x".repeat(100))}));
+  const result=compactExcerpts(excerpts,1200);
+  assert.ok(result.omittedLines>0);
+  assert.equal(result.excerpts.length,2);
+  for(const [i,item] of result.excerpts.entries()) assert.equal(item.lines[0],excerpts[i].lines[0]);
+});

@@ -98,6 +98,18 @@ export class Task {
     });
     return evidence;
   }
+  list() {
+    const evidence = this.rows.filter((row) => !["task_list", "plan"].includes(row.tool));
+    return {
+      revision: this.plans.length,
+      steps: this.revisions.at(-1)?.requirements ?? [],
+      receipts: evidence.map(({ tool, evidence, status }) => ({ tool, evidence, status })),
+      gaps: evidence
+        .filter((row) => row.status !== "static" && row.status !== "verified")
+        .map((row) => row.evidence),
+      remaining: Math.max(0, this.limit - this.attempted),
+    };
+  }
   snapshot(stop: string, reason?: string) {
     return structuredClone({
       schema: "governui.task/1",

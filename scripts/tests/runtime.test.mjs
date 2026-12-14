@@ -269,7 +269,9 @@ test("Missing or exhausted price budget stops before the next model call", async
   }
   await assert.rejects(run([locate], { maxUSD: 1 }), { code: "budget" });
   for (const name of env) process.env[name] = "1";
-  const answer = await run([locate, color], { maxUSD: 0.001 });
+  await assert.rejects(run([locate], { maxUSD: 0.001 }), {code:"budget"});
+  const expensive = {...locate, usage:{input:20000,output:50}};
+  const answer = await run([expensive, color], { maxUSD: 0.01 });
   assert.equal(answer.task.steps.length, 1);
   assert.equal(answer.status, "partial");
 });
@@ -695,7 +697,9 @@ test("chat renders map claims once and completes the three-file read summary", a
       provider: {
         async generate(req) {
           if (!req.messages.some((m) => m.role === "result")) return call("map");
-          handles ??= JSON.parse(req.messages.at(-1).output).inspectedSources;
+          const receipt = JSON.parse(req.messages.at(-1).output);
+          if (!handles) assert.ok(receipt.claims.includes("E1.impact"));
+          handles ??= receipt.inspectedSources;
           if (handles.length) return call("read", { handle: handles.shift(), page: 0 }, "r" + handles.length);
           return end('{"claims":["E1.impact","E1.gaps","E1.runtime"]}');
         },
