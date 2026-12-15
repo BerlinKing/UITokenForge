@@ -1,0 +1,36 @@
+编号,用途,目标形状,源码备注,文件,行,尺寸,候选来源
+1,项目列表返回 Dashboard,圆角矩形,,apps/canvas/src/components/all-projects/AllProjectsPage.tsx,474,icon,类名
+2,技能列表返回 Dashboard,圆角矩形,,apps/canvas/src/components/all-skills/AllSkillsPage.tsx,125,icon,类名
+3,移动端展开或收起会话,圆角矩形,,apps/canvas/src/components/chat/ChatPanel.tsx,2581,icon,类名
+4,退出灵感全屏预览,圆角矩形,,apps/canvas/src/components/chat/InspireDialog.tsx,174,icon,类名
+5,移除自定义技能,圆角矩形,,apps/canvas/src/components/chat/InspireDialog/CustomSkillCard.tsx,60,icon,类名
+6,会员用量卡操作（随会员状态变化）,圆角矩形,,apps/canvas/src/components/credits/MembershipUsageCards.tsx,112,sm,类名
+7,关闭续费确认框,圆角矩形,,apps/canvas/src/components/credits/RenewalActions.tsx,169,default,类名
+8,确认取消或恢复续费,圆角矩形,,apps/canvas/src/components/credits/RenewalActions.tsx,177,default,类名
+9,取消升级报价,圆角矩形,,apps/canvas/src/components/credits/UpgradePanel.tsx,119,default,类名
+10,继续前往 Stripe,圆角矩形,,apps/canvas/src/components/credits/UpgradePanel.tsx,132,default,类名
+11,标准技能详情 Use Skill,圆角矩形,,apps/canvas/src/components/dashboard/DashboardHeroSkillsRow.tsx,592,pill,尺寸
+12,自定义技能详情 Use Skill,圆角矩形,,apps/canvas/src/components/dashboard/DashboardHeroSkillsRow.tsx,724,pill,尺寸
+13,Team 选择器（已覆盖为 8px）,圆角矩形,,apps/canvas/src/components/dashboard/DashboardMastermindShowcase.tsx,299,pill,尺寸
+14,查看全部技能,圆角矩形,未找到可见入口,apps/canvas/src/components/dashboard/DashboardMastermindShowcase.tsx,587,pill,尺寸
+15,自定义技能设置,圆角矩形,未找到可见入口,apps/canvas/src/components/dashboard/DashboardMastermindShowcase.tsx,655,pill,尺寸
+16,技能卡添加、已选或删除,添加及已选可圆形，删除用圆角矩形,区分删除操作与添加后的已选状态,apps/canvas/src/components/dashboard/DashboardTeamSkillConfigModal.tsx,440,?,类名
+17,添加技能（打开上传窗口）,圆角矩形,,apps/canvas/src/components/dashboard/DashboardTeamSkillConfigModal.tsx,1294,pill,尺寸
+18,管理技能（进入删除模式）,圆角矩形,,apps/canvas/src/components/dashboard/DashboardTeamSkillConfigModal.tsx,1308,pill,尺寸
+19,技能分类筛选,圆角矩形,,apps/canvas/src/components/dashboard/DashboardTeamSkillConfigModal.tsx,1404,filterChip,尺寸
+20,已购作品 Remix,圆角矩形,未找到可见入口,apps/canvas/src/components/inspiration/PurchasedProjectsDialog.tsx,102,pill,尺寸
+21,素材添加到聊天,可保留圆形,素材卡快捷添加，不是输入框工具按钮,apps/canvas/src/components/inspiration/personal/PersonalInspirationPanel.tsx,666,iconMini,类名
+22,删除个人素材,圆角矩形,,apps/canvas/src/components/inspiration/personal/PersonalInspirationPanel.tsx,686,iconMini,类名
+23,关闭代码标签页,圆角矩形,,apps/canvas/src/components/layout/TopBar/code-viewer/ProjectCodeViewerPanel.tsx,403,canvasBare,类名
+24,添加文件,圆角矩形,输入框工具按钮，不适用添加例外,apps/canvas/src/components/shared/CommonChatInput.tsx,1969,canvasUtilityIcon,类名
+25,打开灵感库,圆角矩形,,apps/canvas/src/components/shared/CommonChatInput.tsx,1983,canvasUtilityIcon,类名
+26,打开 Figma 连接弹窗,圆角矩形,,apps/canvas/src/components/shared/CommonChatInput.tsx,1998,canvasUtilityIcon,类名
+27,展开添加菜单,圆角矩形,添加菜单，部分布局已有全局 8px 覆盖,apps/canvas/src/components/shared/CommonChatInput.tsx,2603,canvasUtilityIcon,类名
+28,聊天面板添加文件,圆角矩形,聊天面板文件入口，部分布局已有全局 8px 覆盖,apps/canvas/src/components/shared/CommonChatInput.tsx,2630,canvasUtilityIcon,类名
+29,聊天面板连接 Figma,圆角矩形,,apps/canvas/src/components/shared/CommonChatInput.tsx,2659,canvasUtilityIcon,类名
+30,打开技能配置,圆角矩形,,apps/canvas/src/components/shared/CommonChatInput.tsx,2672,canvasUtilityIcon,类名
+31,模式选择（composer 已覆盖为 8px）,圆角矩形,,apps/canvas/src/components/shared/ModelSelector.tsx,207,canvasUtility,类名
+32,获取积分,圆角矩形,,apps/canvas/src/components/shared/ModelSelector.tsx,1405,canvasUtility,类名
+33,购买积分包,圆角矩形,订阅购买，检查 floating,apps/canvas/src/contributions/pages/subscribe/components/SubscribePage.tsx,4604,default,floating
+34,联系销售,圆角矩形,订阅联系销售，检查 floating 与两条样式分支,apps/canvas/src/contributions/pages/subscribe/components/TeamsBusinessCard.tsx,308,default,floating+类名
+35,共享弹窗关闭,圆角矩形,,packages/components/src/components/Dialog.tsx,151,?,类名

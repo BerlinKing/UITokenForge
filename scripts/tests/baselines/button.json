@@ -1,0 +1,30 @@
+{
+  "schema": "governui.component-baseline/1",
+  "identity": {
+    "project": "fb02231d8e746c9ae6106a72b99360ed742fbf4bfd380ec84632021275a0716f",
+    "scope": ".",
+    "component": "lib/Button.tsx#Button",
+    "contract": "ui.button"
+  },
+  "policy": "3cee12027bc8d05299833fba1719299d986abceac4576eb26b1fd2498a8c17bf",
+  "version": "0efaabd9790cfb85e1c0e6b26ef33ddf",
+  "acceptedAt": "2026-12-15T09:05:43.215Z",
+  "findings": [
+    {
+      "fingerprint": "41a14eb18399e937b8ee1709fb042abaf1095e51371f6c9801228568c90f5021",
+      "file": "Page.tsx",
+      "line": 4,
+      "owner": "Page",
+      "part": "root",
+      "property": "border-radius",
+      "state": "default",
+      "declaration": "Page.tsx",
+      "sourceLine": 4,
+      "value": "rounded-lg",
+      "rules": [
+        "C03"
+      ]
+    }
+  ],
+  "checksum": "d30f33fba6e912dc3af695df37bfb9adc8ada3f3cd10d739e9817d7221a4bd2f"
+}

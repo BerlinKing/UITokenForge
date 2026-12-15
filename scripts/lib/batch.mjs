@@ -527,3 +527,7 @@ export async function recover(root, action, id, approve, home = homedir()) {
   const run = () => batch(action, root, record.manifest, approve, home);
   return action === "rollback" ? run() : withSite(root, record.manifest, approve, run);
 }
+
+// Component rehearsals share the journal, reconciliation and guarded write
+// primitives, but never enter the production token-manifest dispatcher.
+export const batchIO = Object.freeze({ journalDir, save, replace, reconcile, fingerprints });

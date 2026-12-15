@@ -25,6 +25,10 @@ jobs:
         run: npm run check
       - name: Run all non-browser suites
         run: npm test
+      - name: Check component ownership on the local fixture
+        run: >-
+          node dist/cli.js components scripts/tests/fixtures/component-gate
+          --contract contract.json --baseline scripts/tests/baselines/button.json --enforce
       - name: Verify isolated CLI installation
         run: npm run test:package
   browser:
