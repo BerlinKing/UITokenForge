@@ -1,0 +1,33 @@
+{
+  "schema": "governui.component/1",
+  "version": 1,
+  "id": "ui.button",
+  "source": "lib/Button.tsx",
+  "name": "Button",
+  "origin": "design.md",
+  "layer": "L2",
+  "parts": [
+    "root"
+  ],
+  "states": [
+    "default",
+    "hover"
+  ],
+  "styles": [
+    "lib/base.css"
+  ],
+  "axes": {},
+  "combinations": [],
+  "claims": [
+    {
+      "part": "root",
+      "owner": "ui.button",
+      "owned": [
+        "border-radius"
+      ],
+      "layout": [
+        "margin"
+      ]
+    }
+  ]
+}

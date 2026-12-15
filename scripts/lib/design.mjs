@@ -22,7 +22,7 @@ const labels = {
   icons: "图标",
   other: "其他",
 };
-const safe = (file) =>
+export const safeDesignFile = (file) =>
   !file
     .split("/")
     .some(
@@ -35,7 +35,7 @@ const safe = (file) =>
 const location = (r) => r.file + ":" + r.line;
 async function policy(root, input) {
   const file = scopePath(input ?? "spec.json");
-  if (!safe(file) || !file.endsWith(".json")) throw Error("Invalid policy path");
+  if (!safeDesignFile(file) || !file.endsWith(".json")) throw Error("Invalid policy path");
   if (!input && !(await lstat(path.join(root, file)).catch(() => null))) return { status: "none", rules: {} };
   try {
     if ((await lstat(path.join(root, file))).nlink !== 1) throw Error();
@@ -135,7 +135,7 @@ export async function designSystem(repo, options = {}) {
   let bytes = 0;
   for (const file of [...cssFiles.sort(), ...codeFiles.sort(), ...extraFiles.sort()]) {
     options.signal?.throwIfAborted();
-    if (!safe(file)) {
+    if (!safeDesignFile(file)) {
       options.tokenIndex?.exclude();
       continue;
     }

@@ -602,7 +602,7 @@ function followExport(nodes, file, symbol) {
   return resolve(file, symbol, new Set());
 }
 
-async function mapSources(root, scope, files, gaps, cache, versions, snapshot) {
+async function mapSources(root, scope, files, gaps, cache, versions, snapshot, workspaceAliases = []) {
   const nodes = new Map();
   const aliases = aliasResolver(root);
   const inventory = sha(JSON.stringify([...files].sort()),64);
@@ -617,7 +617,7 @@ async function mapSources(root, scope, files, gaps, cache, versions, snapshot) {
       continue;
     }
     if(snapshot && snapshot.get(file)!==sha(text,64)) throw Error("Source changed during token lookup");
-    const paths = await aliases(file);
+    const paths = [...await aliases(file), ...(typeof workspaceAliases === "function" ? workspaceAliases(file) : workspaceAliases)];
     const version = sha(JSON.stringify([sha(text,64), paths]),64);
     const key = inventory + version;
     const old = cache?.get(file);
@@ -642,7 +642,7 @@ export async function productMap(repository, options = {}) {
   const inventory = await inventoryFiles(root);
   const files = options.snapshot ? new Set([...inventory.codeFiles,...inventory.cssFiles].filter(f=>options.snapshot.has(f))) : new Set([...inventory.codeFiles, ...inventory.cssFiles]);
   const gaps = [];
-  const { nodes, reverse } = await mapSources(root, scope, files, gaps, options.parseCache, options.versions, options.snapshot);
+  const { nodes, reverse } = await mapSources(root, scope, files, gaps, options.parseCache, options.versions, options.snapshot, options.workspaceAliases);
   linkRoutes(nodes,followExport);
   for (const node of nodes.values()) {
     for (const h of [...node.features.flatMap(f=>f.handlers), ...[...node.calls,...node.localCalls].flatMap(c=>c.props), ...node.procedures.values()]) {
@@ -692,7 +692,9 @@ export async function productMap(repository, options = {}) {
   const entries = [...nodes.values()].map(node => {
     const { file, imports, definitions, variableLinks } = node;
     const calls = node.calls.map(call => {
-      const binding = node.imported.get(call.tag);
+      const namespace = options.workspaceAliases && call.tag.match(/^\w+\.(\w+)$/);
+      const binding = node.imported.get(call.tag) ?? (namespace && !node.imported.has(call.tag.split(".")[0])
+        ? {target:call.target, symbol:namespace[1]} : undefined);
       if (!binding) return call;
       const link = followExport(nodes, binding.target, binding.symbol);
       if (link.reason) node.gaps.push({reason: link.reason, line:call.line});

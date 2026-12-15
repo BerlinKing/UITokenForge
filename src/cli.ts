@@ -10,6 +10,9 @@ const help = `Govern UI · 本地 UI 治理工具
 
   govern-ui batch draft 目录 --token-name\n  govern-ui batch identity 目录 | batch preview|verify|apply|series|resume|rollback|assets|delete 目录 清单.json
   govern-ui token [项目目录] --变量名 [--to --目标变量] [--scope 路径] [--spec 范围内文件] [--json]
+  govern-ui tailwind <repo> --preset <path> --tokens <path> [--scope <path>] [--compiled-stdin] [--json | --patch]
+  govern-ui components <repo> [--scope <path>] [--name Button] [--owner <file>] [--contract <file.json>] [--json | --html]
+  govern-ui components <repo> --contract <file.json> (--emit-baseline [--baseline <file.json>] | --baseline <file.json> [--exceptions <file.json>] [--enforce] [--json])
   govern-ui design [项目目录] [--scope 路径] [--filter 关键词] [--spec 范围内文件] [--json]
   govern-ui map [项目目录] [--scope 路径] [--recon 文件] [--previous 文件] [--json]
   govern-ui changes [项目目录] [--scope 路径] [--base 提交] [--staged] [--json]
@@ -27,7 +30,7 @@ const help = `Govern UI · 本地 UI 治理工具
   govern-ui connect [--model 模型ID] [--allow-network] [--json]
   govern-ui config clear\n  govern-ui --help | --version
 
-map、design、token 和 changes 默认使用当前目录，不需要 API Key 或模型连接。
+components、map、design、tailwind、token 和 changes 默认使用当前目录，不需要 API Key 或模型连接。
 connect 测试所选服务商的连接与工具调用，可能产生费用。默认使用 OpenAI，可用 OPENAI_MODEL 指定模型。
 从 OPENAI_API_KEY、已保存的系统凭据或隐藏输入读取 Key。非交互模式需 --allow-network。
 ask 支持项目调查、变更检查和指定元素的颜色追踪。问题和匿名证据关系将发送给模型。`;
@@ -103,7 +106,7 @@ async function main([command, ...args]: string[]) {
     console.log(pkg.version);
     return;
   }
-  if (command === "map" || command === "changes" || command === "design" || command === "token") {
+  if (command === "components" || command === "map" || command === "changes" || command === "design" || command === "tailwind" || command === "token") {
     const root = args.length && !args[0].startsWith("-") ? args.shift() : ".";
     const { runLocal } = await import(new URL("../scripts/lib/local-command.mjs", import.meta.url).href);
     await runLocal([command, root, ...args]);
@@ -225,7 +228,7 @@ main(process.argv.slice(2)).catch((error) => {
     console.error(
       "操作已停止。检查输入、交互授权、浏览器和源码指纹。已写入的批次可用原清单 resume 或 rollback。",
     );
-  } else if (command === "map" || command === "changes" || command === "design" || command === "token") {
+  } else if (command === "components" || command === "map" || command === "changes" || command === "design" || command === "tailwind" || command === "token") {
     console.error("govern-ui: 请检查本地命令参数、项目路径和输入文件。");
   } else console.error("govern-ui: " + safe.message);
   process.exitCode = safe.code === "cancelled" ? 130 : 1;

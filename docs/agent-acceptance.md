@@ -186,3 +186,175 @@ DeepSeek Flash 匿名终端依次完成产品概览、隐藏交互追问、Dashb
 - `npm run test:browser` 使用 Chromium 运行编辑器、批次、共享消费者及自动执行四组测试。真实失败注入包括深色像素变化、后续编辑和隔离删除后项目漂移。自动执行示例的保留项按原 Token 复验。
 - 隔离安装现有私有 MIT 包 ui-token-forge。用临时 0.0.1 占位包模拟 npm 升级，配置保留。清除配置、旧命令、Skill 元数据和目标目录快照已核对。没有上传 npm 或变更版本号。
 - 保持草稿。发布前须完成真实服务商与真实业务入口验证。在现有环境可继续使用 map、changes、plan、batch 和指定位置的 ask。需要撤回时先用 recover 核对未完批次，保留本机日志，恢复原构建或原 Skill 副本。清除配置不能撤回源码。
+
+## 4.0 O1–O3 组件所有权调查
+
+2026-12-15 · Govern UI 基线 `6b0276e` 加本地工作区 · irise-web `74b10da0c10777c64f1d5db66b82e05dfb56a1a9`，调查前后 Git 工作区均干净。目标为全仓源码和隔离的真实组件，未启动或修改业务应用，未测试登录后的页面。
+
+### 调查复现
+
+在 Govern UI 构建后执行，报告输出位置放在目标仓库之外。下列命令重建静态部分。隔离实测须使用该版本的组件与对应消费条件单独采集。
+
+```sh
+node dist/cli.js components /path/to/irise-web --name Button --owner packages/components/src/components/Button.tsx --html > /tmp/irise-button.html
+```
+
+本次指纹 `2efb21e3ba743e4386bcd1e9838903c3`。读取 4,905 个支持的源码文件，登记 1,681 个 JSX 组件候选。三份同名实现合计 491 个静态调用点。入口与消费统计如下。
+
+| 来源 | 调用点 | 处理 |
+|---|---:|---|
+| packages/components/src/components/Button.tsx | 345 | 指定调查来源，尚未批准唯一契约 |
+| tooling/packages/components/src/components/Button.tsx | 128 | 独立工作区同包名，保留边界 |
+| packages/rrt-app/src/components/ui/Button/index.tsx | 18 | 独立实现，需核对 Slot 和 asChild 语义 |
+
+共享来源的调用分布在 88 个文件中，Canvas 317、Official 3、Share 4、组件包 15、登录服务 6。198 处存在任意受管视觉属性的外部声明线索。圆角预判为 135 处预计跟随、66 处存在覆盖候选、144 处待核实。其余 146 处独立来源另计。Dashboard 组件目录中 48 处对应 8、2、38。动态条件可能只影响部分状态。
+
+全局 6,171 条缺口包括动态类名 3,410、动态样式 1,095、未解析 JSX 1,005、未定位定义 358、复杂选择器 115 和其他缺口。它们覆盖全部组件，不能作为 Button 的违规数量。23 个共享 Button 调用点没有静态页面归属。未解析项、原生按钮候选及 C01–C08 线索均保留，不据此认定重复实现或删除资产。
+
+### OC1–OC4
+
+- OC1 用两个页面、重导出、别名、命名空间、纯转发、独立实现、同名嵌套工作区及范围外依赖验证身份。测试契约版本、属性冲突、未登记部位和变体不一致。CLI、Skill 与聊天入口输出一致，项目文件快照无变化，聊天命令未调用模型。
+- OC2 验证合法外边距与 Token 圆角同时出现时只报告后者。同一常量的多次调用共用声明记录。C01–C08 均有正例与边界样本。
+- OC3 验证深色悬停、祖先变量、竞争声明及选择器范围。修正 `:is(.artist-demo-suggestions,.artist-demo-invite-actions) button` 丢失祖先条件的误报，从 345 个调用缩小到 3 个候选。
+- OC4 在 Chromium 对照双主题、默认及悬停下的标准圆角变化。固定样本的跟随、独立、覆盖和动态待查分组均符合预期。动态样本本次实测跟随，静态保留待查。验证离线报告筛选、展开、窄屏与源码转义。
+
+### 真实 Button 隔离对照
+
+使用项目的 React、Button.tsx、cn、Tailwind 预设、Token 和 Artist 样式，在内存构建前后两个版本。只将试验版本的目标尺寸圆角换为 `rounded-12`，给原本无圆角的 iconCompact 也加入该标准。消费端依照下表重建具体参数，保留外部覆盖。浅深主题各测默认和 hover，共 24 组前后对照。下列数值为计算样式，9999px 表示全圆角。
+
+| 来源与场景 | 原始 | 试验 | 观察 |
+|---|---:|---:|---|
+| ChatPanel.tsx:2535 主按钮 | 8px | 12px | 跟随 |
+| DashboardMastermindShowcase.tsx:299 普通 | 9999px | 12px | 跟随 |
+| 同上，picker 开启 | 8px | 8px | 条件类 rounded-8 生效 |
+| DashboardTeamSkillConfigModal.tsx:440 添加 | 9999px | 9999px | 调用方 rounded-full 生效 |
+| 同上，删除 | 9999px | 12px | 跟随 |
+| ArtistCreditNotice.tsx:114 额度 | 8px | 8px | artist-demo.css:64 的祖先选择器生效 |
+
+四个源码调用点中，一处预计跟随，三处有覆盖线索。隔离样本每个调用点都符合预判，未观察到漏报或误报。两个条件分支的另一状态可以跟随，不能把整处调用判为永远不跟随。此结果不能外推为 345 处全量浏览器验证。
+
+### 下一批决策
+
+1. 先确认共享组件标准。primary 与 canvasPrimary 共用基础视觉，ghost 与 canvasGhost 的背景和 active 状态不同。atomic 映射与基础尺寸有七个重叠键。先核对默认值、组合状态和实际使用，暂不合并。
+2. 以两个 Dashboard 条件分支和 Artist 额度按钮为首批决策项。判断是否应保留语义差异或使用公开规格。先补齐动态尺寸、透传与页面归属证据。
+3. 后续按消费者分批回归。真实迁移、恢复与增量门禁属于 O4–O6，尚未执行。
+
+自动化入口为 `scripts/tests/components.test.mjs`、`scripts/tests/components-browser.mjs`。Node 20.20.2 和 22.23.3 均通过构建、语法检查、离线安装包检查和单元测试，各 167 项通过，0 失败，1 项指定外部图标仓库的测试跳过。
+
+两个 Node 版本的 `npm run test:browser` 均通过。另在实际生成的报告中核对 Dashboard 搜索、覆盖筛选、详情展开、24 条隔离对照和 390px 窄屏布局。
+
+## O4 隔离迁移与恢复
+
+2026-12-15 · OC5 · Govern UI 基线 `6b0276e` 加本地改动 · irise-web `74b10da0c10777c64f1d5db66b82e05dfb56a1a9`。见[复现方式](cli.md#o4-隔离迁移与恢复)和[专项验收脚本](../scripts/tests/irise-button-rehearsal.mjs)。
+
+- **O4.1** 全仓静态调查产生 7 条删除等价覆盖建议、8 条公开规格映射、0 条外层布局调整、88 条补充能力、146 条保留独立实现、1,148 条待核实。分类单位包括属性、调用及原生候选。只对其中两条已核实的静态圆角做写入演练。
+- **O4.2** 在私有临时目录复制完整的 AllProjectsPage.tsx、AllSkillsPage.tsx 及 Button、图标和相关依赖。使用仅覆盖根部位圆角的演练契约。逐项批准的变化为 AllProjectsPage.tsx:478 和 AllSkillsPage.tsx:129 中的 `h-8 w-8 rounded-full` 改为 `h-8 w-8`。Button 的 icon 尺寸已提供同一圆角。指纹覆盖副本、消费者、契约、场景、差异和基线。未授权、过期、动态调用、越界、漂移及基线缺失反例均在写入前停止。
+- **O4.3** 从两个页面的实际源文件提取完整按钮 JSX，编译真实 Button、ChevronLeftIcon、cn 和 Tailwind。翻译函数和导航处理器使用本地替身，分别验证可访问名称及事件次数。保留一个主按钮作对照。两个主题 × 390/1280px × 默认、悬停、键盘焦点、按下 × 三个控件，共 48 组。所有组均为零像素差异，名称、计算样式、坐标、焦点和点击次数一致。返回按钮保持 32×32px、计算圆角 9999px。TSX 解析、隔离打包、源码指纹、消费者绑定及复扫均通过。无完整应用构建或业务导航结论。
+- **O4.4** 故意在首文件写完后中断，日志对账为一个 after、一个 before。续跑只写剩余文件。复扫剩余等价圆角 0，二次预览 0 改动、0 阻塞、2 处无需修改。模拟后续人工编辑时回滚停止并保留该编辑。仅撤销模拟内容后回滚，副本所有输入哈希与原始一致，irise-web Git 工作区仍干净。另在独立反例中注入焦点、像素、样式与保留控件行为差异，复验正确判为失败。
+- **证据** 本次批次 ID 为 `ff039340b3e3680b543b52f4c6e38f63383c67718d913aec0ae0050fce2a775b`。本地验收产物为 `O4/comparison.html`、`O4/acceptance.json` 和 `O4/decisions.html`，未将私有业务源码或截图放进工具库。项目正式契约、全量页面迁移和增量门禁由 O5–O6 单独处理。
+
+## O5.1 Button 标准决策调查
+
+2026-12-15 · 只读审查 irise-web `74b10da0c` · 指纹 `2efb21e3ba743e4386bcd1e9838903c3`。本节保留调查时的提案。圆角、根字号和 Ghost 反馈以后续 [O5.2 决定](button-standard-draft.md)为准，未写入生产仓库。主要依据为项目内 `docs/ojo-atomic-design-spec.md` 第 115–145、385–393、575–590、635–641、835–840 行及 `knowledge/domains/canvas-design-tokens.md` 第 25–31、65 行。
+
+### 标准与消费者
+
+- 推荐 `packages/components/src/components/Button.tsx` 作为产品视觉所有者。345 个调用含 10 个契约示例、3 个产品验收调用。另有 tooling 工作区同名组件 128 处，使用旧反色及不同图标圆角，先核实版本和发布关系。rrt-app 的 18 处来自独立工具组件，保留 Slot、asChild 和紧凑规格，暂不合并。
+- 198 处外部声明按调用点去重。49 处仅命中应用焦点策略，23 处仅命中其他 CSS，126 处包含直接声明，其中 72 处含动态项。120 条跨文件 CSS 线索逐项列出来源和消费者。静态选择器命中不代表最终层叠胜者。
+- Dashboard 目录共 48 处，9 处仅焦点策略，另 9 处单独给出建议。HeroSkillsRow 三处由容器控制显隐，MastermindShowcase 的 picker 需要独立形状，RecentTeamCards 区分已选与禁用，TeamSkillConfigModal 分别核对添加/删除、22px 关闭、图片上移除、文字取消。22px Token 存在，但未列入规范的控件高度。
+- 未发现折叠后的纯转发链。两份 Dialog 的 3 个关闭按钮透传 atomic，包装默认 false。移动端指定 36px 与 8px 圆角，桌面传 xs 或 icon。检查 `apps/canvas/src/components/ui/Dialog.tsx:58,127` 和共享 `Dialog.tsx:151`，同时关注两个导出的 Dialog 样式常量。
+- 独立样式入口另计。GitHubExportDialog:1779 和 MembershipPlanCards:353、364 调用 buttonVariants，后者也为非按钮元素生成样式。ImportedFrameNode:196 与 ChatPanelSendButton:13 使用 primaryButtonSurfaceClass。发送按钮拦截时仍允许激活以解释原因。不能批量替换为 disabled。
+
+### 决策清单与验收边界
+
+| 处理 | 内容与依据 |
+|---|---|
+| 保留 | primary、secondary 与透明弱操作保留语义。主色与禁用面由组件维护。全宽默认 md 的 40px 高度及 floating 分支单独验收。 |
+| 合并 | primary / canvasPrimary 在 24 对状态中截图与测量一致。xs / iconMini、canvasUtility / canvasDialogCompact、canvasUtilityIcon / canvasListIcon 各有 8 对计算样式和其中 4 对截图一致。先共享实现，确认语义和公开兼容后再退别名。 |
+| 补充 | 形状作为公开选项，区分默认、标准圆角、全圆。先覆盖 Team 选择态等场景。组件测试 atomic-controls.test.tsx:260–274 明确允许外部覆盖，需随兼容计划调整。 |
+| 退出候选 | 逐步移除 atomic 与页面专名。canvasSurface、canvasGlass 等零直接字面量先核对动态消费者、测试和公共 API。destructiveSoft、iconCarousel 可由删除态触发，不能据零静态计数下线。 |
+| 待决 | 普通尺寸建议保留 rem，工具栏固定规格另列。sm、md、lg、xs、icon、iconMini、iconSm 当前在非默认根字号下分叉。ghost 与 canvasGhost 建议统一到共享 Secondary 交互色。保留按键焦点与可感知定位，专项核对全局焦点规则和组件自身阴影的冲突。 |
+
+`atomic` 为 true 200 处、未传 141 处、动态 3 处、显式 false 1 处。唯一显式 false 为契约示例。ghost 与 canvasGhost 已开启时 12 对一致，未传时 10 对一致，两主题的按下态不同。8 处开启的 canvasGhost 可先复核，15 处未传的 canvasGhost 和 27 处未传的 ghost 需要验收交互变化。不要把所有透明按钮等同于有底色的 secondary。
+
+仅使用共享组件源码、现有 Tailwind 预设与共享 Token 在 Chromium 隔离渲染。19 个变体固定 md，30 个尺寸固定 primary。双主题下测量 468 个变体状态、240 个尺寸样本和 24 个组合，共 732 次。16px 根字号下 600 个样本保留截图，20px 下 132 个样本只对照计算样式。默认、悬停、按下、键盘焦点、禁用和加载分别检查。8 个变体在隔离环境获得焦点时出现不同阴影。未覆盖应用 CSS 最终效果、完整业务页面、所有变体与尺寸的笛卡尔积、外部字体加载、实际登录流程及另外两套 Button 的渲染。
+
+### 复现与产物
+
+在安装依赖的可信本地项目运行，输出目录放在应用仓库外。决策生成脚本包含针对该版本的人工复核结论，指纹不匹配时停止。新版本需重新审查，不能直接沿用旧提案。
+
+```sh
+node dist/cli.js components "$IR" --name Button --owner packages/components/src/components/Button.tsx --json > "$OUT/Button.json"
+node scripts/tests/irise-button-matrix.mjs "$IR" "$OUT/Button.json" "$OUT/matrix.json"
+node scripts/tests/irise-button-review.mjs "$OUT"
+```
+
+`Button-review.html` 含变体与尺寸矩阵、Dashboard 明细、全部调用建议和 CSS 选择器。另输出 `consumers.csv` 与 `decisions.json`。已校验 1280px、390px 两种宽度下的导航、主题、状态、搜索、筛选与图片加载。
+
+## O5.2 共享 Button 组件验收
+
+2026-12-15 · irise-web `codex/dashboard-token-governance`，基线 `74b10da0c`。范围为共享 Button、组件示例、两份测试、组件影响查询和对应知识说明。未改 apps 下的调用或全局 CSS。组件默认值会影响已有调用的渲染。
+
+- 在临时副本完成组件实现与测试。O4 自动迁移仅支持限定的消费者修改，本次所有者改造使用独立的六文件补丁。对照 HEAD 和文件摘要，检查工作区与补丁后应用，逐文件验证写入结果及反向补丁可用性。未执行回退。补丁 SHA-256 为 `b04be78859ac0589e2b9c2daa915d4be24afc0ca012d501bf17c8dfeb341b817`。
+- 写入后组件包 Vitest 52/52，通过类型检查、五个源码及测试文件的 Biome 检查、Vite 契约构建和 git diff --check。Playwright 通过请求拦截读取该构建产物，10/10 通过。未启动业务服务。
+- Chromium 隔离矩阵 740 条，含 19 个变体、31 个尺寸和铺满、floating 组合。与基线匹配 732 条，194 条存在计算样式变化，另增 compact 的 8 条。根字号 16px 下旧样本的宽高、字号、行高、列间距和左内边距一致。8 条背景色变化均在两类 Ghost 的悬停和按下态。未测所有参数的笛卡尔积。
+- 补充 375、767、768、900、901、920、980、981px 宽度 × 双主题 × 16/20px 根字号，共 32 组。减少动画模式下检查长文案样本、形状、尺寸、溢出及 Enter/Space。该结果只覆盖组件示例。
+- 复扫指纹 `36e73b24a936fd32d033fc7e52a718f4`。350 处共享调用包含新增的 5 个测试示例。对照文件、属性及示例 import 导致的行号偏移，原 345 处均保留。35 项候选为迁移基线，不计作已治理。
+- O5.3 优先核对技能卡添加与删除分支（16）、素材卡添加（21）。旧的 rounded-full 被组件默认圆角覆盖，保留圆形须显式接入 iconAction。检查真实页面条件样式、内联样式与全局 CSS，另验输入框及订阅。未验证登录数据、真实页面或全项目构建。
+
+## O5.3 Dashboard 首批迁移
+
+2026-12-15 · irise-web `codex/dashboard-token-governance`，基于 O5.2 未提交工作区。首批完成本地 Dashboard 预览验证，未提交或部署。
+
+- Dashboard 目录复核 48 处共享 Button，灵感卡加号由原生按钮接入后为 49 处。[候选基线](button-radius-review.csv) 11–20 涵盖 8 个旧 pill、技能卡条件分支和分类筛选。Dashboard 7 处及同用 Card 操作位的 PurchasedProjectsDialog Remix 1 处均改用 compact。独立加号通过 iconAction 选择圆形，删除、管理、筛选和输入框工具仍为矩形。
+- Button 通过 placement 管理卡片、详情、关闭、移除和工具区样式。Card、Dialog 保留布局。复扫指纹 `20139564f48e0e254f62fe70e9017b3a`，共享调用 351 处（含示例），显式 size="pill" 为 0。Govern UI 记录 placement、iconAction 和 isLoading，遇到这些属性不再仅按尺寸自动删除圆角。
+- O4 字面量清理不支持此次语义迁移。分两次预览 13 个文件及 1 份补充测试，合并补丁 SHA-256 为 `10f3ccf5f25205a710ea6f3c2b503b2c421407ace0d558899989dff0ed5939d4`。逐文件核对 14 份写入结果，反向补丁检查通过，未执行回退。如需回退，先复核摘要并以 O5.2 内容为基线，避免覆盖已有改动。
+- 复用 3000 端口的 `/dashboard?dashboardPreview=1`。浅深主题 36 组前后样本的宽高、字号、禁用与透明度一致。8 组独立加号与已选标记由 4px 改为圆形。选择器 1536、768px 下为 92×32、12px 字，767、390px 下为 72×32、11px 字，均为 8px 圆角。输入框加号为 8px 圆角，发送为圆形。选择器鼠标移出透明，悬停和按下分别为强调色 8% 和 12%。验证 Enter 打开、Escape 关闭、焦点和 Space/Enter 切换分类。加载防重复点击由灵感加号测试覆盖。
+- Dashboard 浏览器 4/4，定向测试 134/134，共享组件 52/52，Govern UI 16/16。Canvas 国际化、两包类型检查、14 个变更文件的 Biome 错误级检查和 git diff --check 通过。
+- Dashboard 全目录从 331 通过、18 失败变为 333 通过、17 失败。修复技能卡加号断言，新增加载测试。剩余失败均在基线，涉及续费返回测试服务上下文、封面代理和 Team 数据。Canvas 全量 lint:error 仍有同样 9 个错误，分布在 8 个非本批文件。全量未通过。
+- 使用仓库预览数据，部分媒体为占位图。真实登录、已购作品、非展示态的查看全部与技能设置、实际上传和删除未做页面签收。个人素材卡 21、输入框及订阅等仍需 O5.4 迁移。
+
+## O5.4 其余消费者迁移
+
+2026-12-15 · irise-web 本地工作区，基于 `74b10da0c` 及 O5.3 未提交状态。此项核对[原始清单](button-radius-review.csv)的剩余 25 处，并检查实景暴露的间接覆盖。原始行号用于追溯。
+
+| 候选 | 变更 | 验证边界 |
+| --- | --- | --- |
+| 1–5、35 | 返回、会话展开、关闭、移除改由 Button 控制圆角。预览使用 mediaAction + compact。 | 访客技能页返回实测 8px。项目列表重定向，未验登录态。 |
+| 6–10、33–34 | 会员用量、续费、升级、积分包、联系销售均用矩形。扩查订阅页两个 99px CTA、团队入口、付费周期及会员弹窗。 | 会员弹窗测试、访客订阅页和周期切换。未发起支付、续费或取消。 |
+| 21–23 | 个人素材卡独立加号通过 iconAction 保留圆形，删除和代码标签关闭用矩形。 | 源码与共享组件契约。未验真实素材、编辑器标签及删除。 |
+| 24–32 | 添加、Figma、技能、模型和获取积分移除调用侧圆角。移除 composerSlots.control 样式与聊天面板的局部选择器。 | Dashboard 工具实测和聊天面板源码测试。未实际上传，未覆盖登录态聊天面板。 |
+| 清单外 | 清除编辑器填色面板、预览、用户记忆设置、移动壳、分享页的 Button 圆角声明。访客页头 CSS 原来覆盖为 9999px，现保留头像例外。 | 访客设置菜单实测。记忆管理、编辑器和分享页仅做静态检查。 |
+
+- 组件报告由 351 处增至 367 处（含示例），指纹 `cede97c3798875bf50d200cc91118a1c`。逐条用 TypeScript JSX 节点核对，直接 className 中 rounded-* 与 borderRadius 命中为 0。历史规则只剩 1 处 filterChip，实测为 8px。O5.3 的 10 处与本批 25 处合计覆盖 35/35 个候选，不能推算出全项目合规率。
+- 检查私有组件包公开的 ButtonProps、buttonVariants、示例和库内消费者。5 个动态尺寸分别是续费的两处 compact/md、技能卡的 iconCarousel/iconSm 和两层 Dialog 关闭尺寸。移除 pill、mediaPill、canvasPill、floating 以及无调用的 composerSlots.control。未验证仓库外消费者。继续保留仍在使用的 canvasGhost，与 ghost 共享反馈。
+- 在运行中的 3000 端口验证 /dashboard?dashboardPreview=1、/dashboard/skills 和 /subscribe。1440px 与 390px 均无页面横向溢出。输入框添加 8px 圆角，悬停和按下为黑色 7% 与 10%，发送保留圆形。访客页头定价、设置、登录及桌面 CLI 均为 8px。设置菜单点击打开、Escape 关闭。订阅 CTA 与月付、年付为 8px，Enter 切换后核对 aria-pressed。另复测 Dashboard 浅深主题 36 个样本，技能卡独立添加与已选标记仍为圆形。
+- 为本次语义修改分批预览补丁。按写入顺序核验前后摘要，合并 42 个文件，255 行新增、286 行删除。合并补丁 O5.4.patch 的 SHA-256 为 `aaaa7e7762fef47ed2eb7f831fdd1a34aed15617e72b566980e7620de64db0da`。本地证据目录 O5/consumers 含 impact.csv、Button.json、补丁和验证截图。已通过 git apply --reverse --check，未执行回退。恢复前需匹配 impact.csv 的更新后摘要，并确认补丁校验值。若存在后续编辑应逐项合并，保留此前工作。
+- 共享组件单测 53/53，隔离 Chromium 契约 10/10，Govern UI 组件测试 16/16。Canvas、Share、组件包类型检查，Canvas 国际化，42 个变更文件的 Biome 错误级检查和 git diff --check 均通过。
+- Canvas 选定的 169 个测试文件从 1626 通过、33 失败变为 1636 通过、23 失败。Dashboard 目录仍为 333 通过、17 失败。Canvas 全量 lint:error 仍有 9 个错误。按用例名和诊断位置对比均无新增失败。O5.5 需区分已验证调用、间接样式和未触达页面，保留历史失败项。
+
+## O5.5 Button 分项验收
+
+2026-12-15 · [完整口径、来源清单与状态矩阵](button-signoff.md)。复扫指纹与 O5.4 一致。OC1–OC5 限定通过，OC6 未验。Dashboard、访客技能页、订阅页三控件共 48 个实测状态通过，4 个禁用状态未触达，20 项有依据地不适用。全项目未通过，已确认官网主操作等组件外声明。
+
+## O6 组件增量检查
+
+2026-12-15，Govern UI 工作区基于 `6b0276e`，包含本轮未提交改动。仅使用[独立样例](../scripts/tests/fixtures/component-gate)及临时副本，复现命令见 [CLI 指南](cli.md#o6-组件增量检查)。
+
+| OC6 场景 | 预期与实测 |
+|---|---|
+| 首次试运行与启用 | 根部位圆角覆盖 1 处存量，布局 margin 不计，动态类 1 处缺口。试运行与启用均返回 0，状态为 review。已在 Govern UI 的 CI 配置中加入同一命令，未执行远端工作流 |
+| 上下文和数量 | 移动行号保留存量，同处复制两次新增 2 次。改为 hover 后原项消除 1 次、新增 1 次，试运行退出 0，启用退出 2 |
+| 例外和清理 | 限额 1 次时另 1 次仍阻断，到期时 2 次均阻断。刷新仅保留未清理的存量，清理并刷新后重新引入判新增 |
+| 误报复核 | 间接 CSS、条件分支、动态值和 iconClassName 均不按明确根部位越权阻断 |
+| 检查失效 | TSX、CSS 解析失败、缺少契约、契约变化退出 1。校验和不匹配、错误项目例外、无效日期均拒绝 |
+
+证据见[组件回归](../scripts/tests/component-check.test.mjs)、[基线](../scripts/tests/baselines/button.json)与 [CI 配置](../.github/workflows/ci.yml)。通过范围为静态调查与本地命令。尚未启用目标仓库 CI，未复验产品 Button 或推广至其他组件。基线不表示视觉、业务状态或全项目唯一所有权通过。
+
+## R10–R11 本地发布前核查
+
+同一工作区，2026-12-15。Node 20.20.2 与 22.23.3 均通过 `npm run check`、`npm test`（各 186 通过、0 失败、1 跳过，跳过项需要显式真实仓库）及 `npm run test:package`。Node 22 的 `npm run test:browser` 覆盖规范编辑器、批次、共享路径、授权执行、页面、Token、迁移、视觉与组件报告。
+
+- [适配器与会话](../scripts/tests/session.test.mjs)、[服务商错误](../scripts/tests/provider-errors.test.mjs)和运行时回放覆盖工具 ID、参数、回传、端点隔离、费用、在途取消、超时及错误脱敏。OpenAI、Anthropic、自定义兼容端点均有离线证据。此前 DeepSeek Flash 只读实测单列。当前未配置 OpenAI、Anthropic 凭据，真实调用及真实模型自主执行仍未测。
+- [安装包回归](../scripts/tests/package-smoke.mjs)验证独立安装、旧版升级、配置清理、旧命令兼容、组件基线与检查，项目快照不变。包为私有 `ui-token-forge@0.1.0`，入口 `govern-ui`，MIT。运行依赖为 pngjs、postcss、re2js、typescript，可选 keyring。打包清单 131 个文件，包含 CLI、Skill、提示词、文档、许可证与运行资源，未包含测试样例、环境配置或报告目录。路径和样式可能包含项目私有内容，报告应留在本地。
+- 沿用上方 AC01–AC21 逐项结果。AC05、AC09 暂缓，AC13 的真实业务页与 AC20 的线上服务商仍缺证据。O6 仅比较组件覆盖增量。R28 仍待补测，维持现有默认入口，未发布。

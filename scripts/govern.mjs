@@ -27,6 +27,9 @@ function usage() {
   govern.mjs asset status|restore <repo> <backup-id>
   govern.mjs migrate preview|verify|apply <repo> --old --new [--spec <reviewed-batch.json>] [--only 1,3] [--url <url> | --serve-port <port>] [--checks test,build] [--plan <id>]
   govern.mjs token <repo> --variable [--to --target] [--scope <path>] [--spec <relative.json>] [--json]
+  govern.mjs tailwind <repo> --preset <path> --tokens <path> [--scope <path>] [--compiled-stdin] [--json | --patch]
+  govern.mjs components <repo> [--scope <path>] [--name Button] [--owner <file>] [--contract <file.json>] [--json | --html]
+  govern.mjs components <repo> --contract <file.json> (--emit-baseline [--baseline <file.json>] | --baseline <file.json> [--exceptions <file.json>] [--enforce] [--json])
   govern.mjs design <repo> [--scope <path>] [--spec <relative.json>] [--filter <term>] [--json]
   govern.mjs map <repo> [--scope <path>] [--recon <element-scope.json>] [--previous <map.json>] [--json]
   govern.mjs changes <repo> [--scope <path>] [--base <revision>] [--staged] [--json]
@@ -100,7 +103,7 @@ async function main() {
     const { migrationCli } = await import("./lib/migration.mjs");
     return migrationCli(args.slice(1));
   }
-  if (command === "map" || command === "changes" || command === "design" || command === "token") {
+  if (command === "components" || command === "map" || command === "changes" || command === "design" || command === "tailwind" || command === "token") {
     const { runLocal } = await import("./lib/local-command.mjs");
     await runLocal(args);
     return;

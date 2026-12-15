@@ -33,6 +33,18 @@ Try a label-only investigation with `npm start -- ask "Where does the Save butto
 
 Run the local tools with Node.js 20+ and Git. From this checkout, run `npm ci`, then `npm start -- map /path/to/frontend` or `npm start -- changes /path/to/frontend`. Both work without Codex or an API key. The optional `connect` command tests OpenAI tool calling. Use `npm start -- ask "Where does the text color come from?" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4` for a read-only, model-assisted trace with your own key. See the [CLI guide](docs/cli.md) for local installation and credential handling.
 
+Use [the Tailwind command](docs/cli.md#tailwind-与共享-token) to compare utility classes with your shared preset and CSS variables. Supply compiled CSS to preview a local patch for matching rules.
+
+### Check component ownership
+
+After building, try the bundled source fixture locally.
+
+```sh
+node dist/cli.js components scripts/tests/fixtures/component-gate --contract contract.json --baseline scripts/tests/baselines/button.json --json
+```
+
+The example has one existing radius override and one dynamic class to review. Add `--enforce` after reviewing the trial. New confirmed overrides without a valid exception exit with code 2. A failed scan exits with code 1. [Baseline review and expiry](docs/cli.md#o6-组件增量检查) cover initial setup and cleanup. Reports can include private file paths and style values. Keep them local. This command uses no model or network.
+
 ### Review a scoped change
 
 Run `npm run build`, then `node dist/cli.js batch draft /path/to/frontend --color-action` to inspect the expected state matrix. A draft supplies candidate locations and leaves coverage unverified. Fill in the product intent, bindings and browser steps before using `batch preview`. See the [batch guide](docs/cli.md#本地批次) for the interactive approval, rollback and privacy boundaries. The CLI and Skill share this gate. The legacy scripts remain available separately.
