@@ -18,21 +18,24 @@ export function createBaseline(report) {
   };
 }
 
+// A fingerprint identifies a class of findings. Each occurrence consumes one
+// baseline slot, so duplicating an existing violation is still a new issue.
+export function compareOccurrences(current, previous) {
+  const remaining = new Map();
+  for (const item of previous) {
+    if (!remaining.has(item.fingerprint)) remaining.set(item.fingerprint, []);
+    remaining.get(item.fingerprint).push(item);
+  }
+  const unchanged = [], added = [];
+  for (const item of current) {
+    const match = remaining.get(item.fingerprint)?.pop();
+    (match ? unchanged : added).push(item);
+  }
+  return { unchanged, added, stale: [...remaining.values()].flat() };
+}
+
 export function compareBaseline(report, baseline) {
-  const baselineByFingerprint = new Map((baseline.findings ?? []).map((item) => [item.fingerprint, item]));
-  const currentByFingerprint = new Map(report.findings.map((item) => [item.fingerprint, item]));
-  const unchanged = [];
-  const added = [];
-  const stale = [];
-
-  for (const finding of report.findings) {
-    if (baselineByFingerprint.has(finding.fingerprint)) unchanged.push(finding);
-    else added.push(finding);
-  }
-  for (const finding of baseline.findings ?? []) {
-    if (!currentByFingerprint.has(finding.fingerprint)) stale.push(finding);
-  }
-
+  const { unchanged, added, stale } = compareOccurrences(report.findings, baseline.findings ?? []);
   return {
     schemaVersion: 1,
     repoId: report.repoId,

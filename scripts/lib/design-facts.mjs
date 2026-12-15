@@ -78,7 +78,7 @@ export function designFacts(file, text, tokenIndex, tailwind = false) {
   function declaration(property, value, at) {
     if (property.startsWith("--")) return add({ ...at, property, value, kind: "definition" });
     const category = properties.find(([, re]) => re.test(property))?.[0];
-    if (category || (tokenIndex && value.includes("var(")))
+    if (category || tokenIndex?.ownership || (tokenIndex && value.includes("var(")))
       add({ ...at, property, value, category: category ?? "other", kind: "style" });
   }
   if (file.endsWith(".css")) {
@@ -154,7 +154,7 @@ export function designFacts(file, text, tokenIndex, tailwind = false) {
         const parts = value.split(/:(?![^\[]*\])/),
           utility = parts.pop();
         const category = utilities.find(([, re]) => re.test(utility.replace(/^!/, "")))?.[0];
-        if (category || (tokenIndex && value.includes("var(")))
+        if (category || tokenIndex?.ownership || (tokenIndex && value.includes("var(")))
           add({
             ...at,
             line: line(n),
@@ -283,7 +283,9 @@ export function designFacts(file, text, tokenIndex, tailwind = false) {
         const key = attr.name.text,
           init = attr.initializer;
         const v = init && ts.isJsxExpression(init) ? init.expression : init;
-        if (key === "className" || (tailwind && /ClassName$/.test(key))) classes(v, at);
+        if (key === "className") classes(v, at);
+        else if (tailwind && /ClassName$/.test(key))
+          classes(v, tokenIndex?.ownership ? { ...at, classProp: key } : at);
         if (key !== "style" || !v) continue;
         if (!ts.isObjectLiteralExpression(v) || v.properties.some((p) => !ts.isPropertyAssignment(p)))
           gaps.push({ file, line: line(v), reason: "dynamic-style" });

@@ -220,6 +220,88 @@ node dist/cli.js tailwind /path/to/irise-web \
 - 同值的 rem Token 优先于像素刻度。跨单位的 `review-rem` 只按 16px 根字号推算，不进入补丁。`ambiguous-rule` 表示同一类存在多条规则，需检查背景色和背景图等键名冲突。`review-color` 需要按用途选取语义色，`legacy` 仍引用旧变量。`not-in-css` 表示输入中没找到对应简单类，需检查其他 CSS 来源。`unmapped` 包含无需迁移的布局类。
 - 将 `--json` 换成 `--patch` 可以向标准输出生成只含 `matched` 的统一差异。输出含源码上下文，请保存在本地。命令不写项目文件，不更新测试。应用前检查 Token 在目标应用中的导入、条件类、组件合并和 CSS 覆盖顺序。应用后用真实项目重新编译，在浅色、深色和各交互状态验收。没有候选不代表所有类已治理。
 
+## 组件样式所有权
+
+`components` 在本地只读调查 React 组件，默认查 Button。首次列出同名候选，再通过 `--owner` 指定调查对象。该参数不授予组件标准地位。终端只摘要展示，完整的项目地图、变体、调用路径、规则、影响分组和缺口见 JSON 或离线 HTML。
+
+```sh
+node dist/cli.js components ../irise-web --name Button
+node dist/cli.js components ../irise-web --name Button --owner packages/components/src/components/Button.tsx --html > /tmp/button-ownership.html
+node scripts/govern.mjs components ./project --scope frontend --contract button.json --json
+```
+
+聊天使用 `/components Button` 或 `/components Button packages/components/src/components/Button.tsx`。该命令在本地处理，调查内容不发给服务商。输出含项目私有路径、类名与样式，只在本机查看。重定向时使用目标项目外的文件。
+
+- `--scope` 将指定目录作为独立调查根目录。所有者路径和契约文件均相对该目录。范围外依赖保留缺口。命令不加载项目脚本。导入解析复用产品地图，并用静态包入口和最近的 pnpm 工作区补足别名。
+- `--contract` 接受一份 `governui.component/1` JSON。下面是最小示例。按项目真实规格填写，数值仍取自源码。校验器检查身份、部位、归属冲突与变体组合。缺失契约时采用通用视觉属性清单，只报告候选。
+- `sites` 按 JSX 调用点统计，别名与纯转发包装折回源组件。独立实现单列，原生控件另列为 C05 候选。组件地图中的页面为静态依赖可达路径。渲染实例未知时 `instances` 为 `null`。
+- `findings` 保留声明位置和关联调用点。一处声明可关联多个规则，不能将规则数量相加作为违规总数。圆角分组按有无外部声明和静态证据预判，条件式覆盖只代表某些状态可能受影响。CSS 权重、编译结果、运行时变量与实际条件仍需实测。
+- 首版自动判断根部位。动态属性、复杂选择器、未解析包装、其他部位与不支持的模板需要复核。普通调查不会自动迁移、启动应用或拦截 CI。离线报告可按关键词、规则和影响分组筛选。库接口 `attachMeasurements` 可按调查指纹、目标和调用点绑定隔离实测数据，拒绝版本不一致或重复记录。
+
+```json
+{
+  "schema": "governui.component/1", "version": 1,
+  "id": "ui.button", "name": "Button", "layer": "L2",
+  "source": "lib/Button.tsx", "origin": "docs/design.md", "styles": ["lib/base.css"],
+  "parts": ["root"], "states": ["default", "hover"],
+  "axes": {"size": ["sm", "md"]}, "combinations": [{"size": "md"}],
+  "claims": [{"part": "root", "owner": "ui.button", "owned": ["height", "border-radius", "padding"], "layout": ["margin"]}]
+}
+```
+
+### O6 组件增量检查
+
+在 Govern UI 源码仓库执行以下隔离样例。命令只读项目，输出含路径、类名及样式，保存在受控目录。契约相对调查范围，基线和例外文件相对命令工作目录。旧入口可将 `node dist/cli.js` 换成 `node scripts/govern.mjs`。
+
+```sh
+repo=scripts/tests/fixtures/component-gate
+out="$(mktemp -d)"
+node dist/cli.js components "$repo" --contract contract.json --emit-baseline > "$out/initial.json"
+base=scripts/tests/baselines/button.json
+node dist/cli.js components "$repo" --contract contract.json --baseline "$base" --json
+node dist/cli.js components "$repo" --contract contract.json --baseline "$base" --enforce
+node dist/cli.js components "$repo" --contract contract.json --baseline "$base" --emit-baseline > "$out/pruned.json"
+```
+
+1. 首次建档前核对所有者、契约与完整调查报告。只对可信版本生成初始基线，人工审核后保存。项目身份取仓库根 package.json 的 name，缺失时绑定本地绝对路径。同名项目应隔离基线。校验和只检测内容变化，CI 应从受保护的版本取基线和例外，单独审核对它们的修改。
+2. 试运行复核 `unchanged` 存量、`new` 新增、`stale` 消除、`review` 待核实、`gaps` 缺口和 `blocked` 未豁免新增。相同声明逐次配对，行号仅供定位。只将已声明所有者根部位、契约内状态的直接静态越权计入基线。间接选择器、子部位类名、动态样式、条件分支、包装路径和独立实现线索需另查。存量仍计入治理债务。
+3. 试运行遇到违规返回 0 并报告 `violations`。启用 `--enforce` 后，存在未豁免新增返回 2。待核实或有扫描缺口报告 `review`，无新增阻断时返回 0。解析失败、超限、基线损坏、项目或契约不匹配返回 1，比较模式使用 `--json` 时返回 `failed`。契约修改后须重新调查消费者并审核新基线。
+4. 清理后同时传入 `--baseline` 与 `--emit-baseline`，仅保留仍存在的存量。审核并替换基线后，重新引入的覆盖会被判定为新增。不得重定向覆盖输入文件。首次建档命令会接纳全部当前明确违规，不能用于日常刷新。
+
+例外通过 `--exceptions exceptions.json` 提供。以下为单条例外模板，前三个字段从同一次比较的 `identity.project`、`policy`、`blocked[].fingerprint` 复制。指纹包含组件、调用上下文、部位、状态和声明。每条指纹仅允许一项，按次数核销，UTC 到期时刻起失效。报告的 `exceptions` 记录过期和实际使用次数，`exempt` 保留已豁免新增。
+
+```json
+[{
+  "project": "<identity.project>",
+  "policy": "<policy>",
+  "fingerprint": "<blocked[0].fingerprint>",
+  "count": 1,
+  "reason": "保留现有嵌入页兼容性，关联 UI-123",
+  "approvedBy": "组件维护人",
+  "reviewWhen": "嵌入页升级后复查",
+  "expiresAt": "2027-01-01T00:00:00Z"
+}]
+```
+
+### O4 隔离迁移与恢复
+
+`components` 的文本摘要、JSON 的 `decisions` 和 HTML 的「迁移建议」提供六类只读建议。建议按调用和声明列出，不能用其数量推算可写入数量。首批执行器仅支持已声明契约下的直接 JSX 调用、静态尺寸和字面量 className 中与当前 CVA 尺寸相同的单个圆角类。条件表达式、包装透传、内联样式、冲突圆角和其他变体分支只作调查。
+
+在 Govern UI 源码仓库运行以下专项验收。参数必须指向可信且已安装 React、Vite、Tailwind 与组件依赖的 irise-web。本测试会使用其本地构建依赖，在临时目录编译副本并用 Chromium 渲染，无需启动 Canvas 或配置模型。
+
+```sh
+node scripts/tests/irise-button-rehearsal.mjs /path/to/irise-web
+```
+
+测试只在临时副本中对预期的两个删除操作模拟分项授权，故意中断并恢复。终端打印临时目录与批次 ID。该目录含私有源码、副本、日志、截图、`comparison.html` 和 `acceptance.json`，仅在本机保留。系统清理临时目录后不能继续该次演练。
+
+通用入口为 [component-batch.mjs](../scripts/lib/component-batch.mjs)。宿主提供可信的 `capture` 和 `approve` 回调，仓库清单不能指定可执行命令。
+
+1. `createRehearsal(repo, files)` 从明确的文件清单建立临时目录。调用 `componentReport` 调查其 `copy` 子目录，选定调用点 ID、可改文件、契约、场景、保留控件。
+2. `previewRehearsal(dir, spec)` 返回指纹、正向差异、阻塞项和无需修改项。`componentBatch("prepare", dir, {spec, fingerprint}, options)` 重新计算预览，取得浏览器授权并绑定全套基线，返回批次 ID。
+3. `componentBatch(action, dir, id, options)` 支持 `apply`、`status`、`resume`、`rollback`。写入与回滚均须单独授权。准备完成后首次写入有效期为五分钟。中断后按文件内容对账，冲突停止。复验失败保留证据，恢复只处理仍与批准内容相符的文件。
+4. `componentComparison(journal)` 从本地记录生成离线 HTML。逐项核对坐标、计算样式、名称、焦点、点击计数与零容差截图。报告只展示名称是否一致。
+
 ## 调查设计系统
 
 在项目内运行 `govern-ui design`。从本仓库直接运行时，可指定目标目录。

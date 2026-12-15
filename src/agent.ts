@@ -1062,7 +1062,7 @@ export async function chat(
     if (remember) await memory.save(history, selection, pageSession.progress, notes, [...shown]);
   };
   const help =
-    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/token --变量名 反查使用路径，/asset inspect 名称 调查废弃资产，/migrate preview --旧变量 --新变量 --url 本机地址 预览迁移，/design [关键词] 查看设计系统，/knowledge 查看页面地图，/verify-page 页面ID 清单.json 本地验证，/note 页面、功能或状态ID 说明 添加本地备注，/progress 查看进度，/tasks 查看上轮计划与回执，/gaps 继续查看缺口，/next 继续，/pause 保存退出，/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
+    "可以输入「分析项目页面和依赖」或「调查主题和样式约定」。/token --变量名 反查使用路径，/asset inspect 名称 调查废弃资产，/migrate preview --旧变量 --新变量 --url 本机地址 预览迁移，/components [组件名] [来源文件] 调查样式所有权，/design [关键词] 查看设计系统，/knowledge 查看页面地图，/verify-page 页面ID 清单.json 本地验证，/note 页面、功能或状态ID 说明 添加本地备注，/progress 查看进度，/tasks 查看上轮计划与回执，/gaps 继续查看缺口，/next 继续，/pause 保存退出，/source 授权源码调查，/revoke 撤销，/usage 查看用量，/exit 退出。";
   const ready = stripVTControlCharacters(`只读会话已启动，当前项目为 ${options.root}。等待你的下一条指令。
 ${help}`);
   options.notice(ready);
@@ -1366,6 +1366,23 @@ ${help}`);
       } catch {
         options.signal?.throwIfAborted();
         options.notice("无法反查，请核对变量名、调查范围和源码版本。");
+      }
+      continue;
+    }
+    if (/^\/components(?:\s|$)/.test(question)) {
+      try {
+        if ((await workspace.resolve(scope)) !== directory) throw new CliError("stale");
+        const [, name, ...source] = question.trim().split(/\s+/);
+        const { componentReport, formatComponents } = await import(
+          new URL("../scripts/lib/component-ownership.mjs", import.meta.url).href
+        );
+        const report = await componentReport(directory, {
+          signal: options.signal, name, owner: source.length ? source.join(" ") : undefined,
+        });
+        options.notice(formatComponents(report));
+      } catch {
+        options.signal?.throwIfAborted();
+        options.notice("请检查组件名称、范围和来源文件。");
       }
       continue;
     }

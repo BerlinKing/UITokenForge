@@ -53,6 +53,7 @@ try {
     "prompts/source.md",
     "dist/source.js",
     "scripts/lib/autonomy.mjs",
+    "scripts/lib/component-check.mjs",
     "scripts/lib/static-site.mjs",
     "prompts/system.md",
     "prompts/trace-color.md",
@@ -93,6 +94,23 @@ try {
     run(bin, "--version").trim(),
     JSON.parse(await readFile(path.join(root, "package.json"))).version,
   );
+  const metadata = JSON.parse(await readFile(path.join(installed, "package.json")));
+  assert.equal(metadata.license, "MIT");
+  assert.equal(metadata.private, true);
+  assert.equal(metadata.bin["govern-ui"], "dist/cli.js");
+  for (const entry of await readdir(installed, { recursive: true })) {
+    assert.doesNotMatch(entry, /(^|[/\\])(tests|fixtures|\.env(?:\..*)?|\.git|\.npmrc|coverage|reports)([/\\]|$)/);
+  }
+  const demo = path.join(temp, "demo");
+  await cp(path.join(root, "scripts/tests/fixtures/component-gate"), demo, { recursive: true });
+  const demoBefore = await snapshot(demo);
+  const baseline = path.join(temp, "baseline.json");
+  const args = ["components", demo, "--contract", "contract.json"];
+  await writeFile(baseline, run(bin, ...args, "--emit-baseline"));
+  const check = JSON.parse(run(bin, ...args, "--baseline", baseline, "--enforce", "--json"));
+  assert.equal(check.unchanged.length, 1);
+  assert.equal(check.status, "review");
+  assert.equal(await snapshot(demo), demoBefore);
   const design = JSON.parse(run(bin, "design", ".", "--json"));
   assert.equal(design.independent.length, 1);
   assert.deepEqual(
