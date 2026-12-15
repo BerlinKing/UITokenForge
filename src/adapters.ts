@@ -1,6 +1,6 @@
 import { reportedUsage, CliError, type ModelRequest, type ModelReply, type Provider } from "./provider.js";
 
-export function alternative(kind: "anthropic" | "compatible", endpoint: string, key: string, send = fetch): Provider {
+export function alternative(kind: "anthropic" | "compatible", endpoint: string, key: string, send = fetch, timeoutMs = 30000): Provider {
   const claude = kind === "anthropic";
   return {
     async generate(req: ModelRequest, signal) {
@@ -39,7 +39,7 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
       const controller = new AbortController();
       const stop = () => controller.abort();
       signal?.addEventListener("abort",stop,{once:true});
-      const timer = setTimeout(stop,30000);
+      const timer = setTimeout(stop,timeoutMs);
       let usage:ModelReply["usage"];
       try {
         signal?.throwIfAborted();
@@ -53,6 +53,7 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
         usage=reportedUsage(data,kind);
         if ([401,403].includes(response.status)) throw new CliError("auth");
         if (response.status===429) throw new CliError("limit");
+        if (response.status===408 || response.status===504) throw new CliError("timeout");
         if (response.status>=500) throw new CliError("service");
         if (!response.ok) throw new CliError("invalid");
         if (!data) throw new CliError("response");
@@ -62,7 +63,12 @@ export function alternative(kind: "anthropic" | "compatible", endpoint: string, 
         if (!Array.isArray(blocks) || (!claude && !message)) throw new CliError("response");
         if (!claude && typeof message.content==="string") reply.text = message.content;
         for (const item of blocks) {
-          if (claude && item.type === "text") { reply.text += item.text; continue; }
+          if (!item || typeof item !== "object") throw new CliError("response");
+          if (claude && item.type === "text") {
+            if (typeof item.text !== "string") throw new CliError("response");
+            reply.text += item.text;
+            continue;
+          }
           if (item.type !== (claude ? "tool_use" : "function")) throw new CliError("tools");
           const name = claude ? item.name : item.function?.name;
           const args = claude ? JSON.stringify(item.input) : item.function?.arguments;
