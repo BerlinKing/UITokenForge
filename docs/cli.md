@@ -217,7 +217,9 @@ node dist/cli.js tailwind /path/to/irise-web \
 
 - 省略 `--compiled-stdin` 可以初查静态引用。支持默认导出的对象字面量、`theme.extend.spacing`、`borderRadius` 及全局 `--font-weight-*`、`--opacity-*`。不能解析的动态表达式请检查 `gaps`。不解析任意 JS 配置或 Tailwind 4 的 CSS 主题。
 - `matched` 要求两条编译规则的选择器上下文、声明、优先级与目标变量值匹配。`review-rule` 需要复核规则。若新类尚未生成，把拟采用的 `rows[].to` 作为临时内容加入同一套 Tailwind 编译，再用同时包含新旧类的结果复查。编译输入最多 8 Mi 字符。
-- 同值的 rem Token 优先于像素刻度。跨单位的 `review-rem` 只按 16px 根字号推算，不进入补丁。`ambiguous-rule` 表示同一类存在多条规则，需检查背景色和背景图等键名冲突。`review-color` 需要按用途选取语义色，`legacy` 仍引用旧变量。`not-in-css` 表示输入中没找到对应简单类，需检查其他 CSS 来源。`unmapped` 包含无需迁移的布局类。
+- 同值的 rem Token 优先于像素刻度。跨单位的 `review-rem` 只按 16px 根字号推算，不进入补丁。`ambiguous-rule` 表示同一类存在多条规则，需检查背景色和背景图等键名冲突。`review-color` 需要按用途选取语义色，`legacy` 仍引用旧变量。`not-in-css` 表示输入中没找到对应类，需检查其他 CSS 来源。
+- 根据编译声明区分布局 `layout`、重置 `reset` 和样式关键字 `style-keyword`。单独列出 `transition` 的过渡属性，时长和曲线还需检查同一状态生效的规则。`review-layer` 和 `review-motion` 提示检查层级与动效，`unmapped` 保留无法判定的项。这些分类都不会生成补丁。
+- 类名映射表和辅助函数中的字面量也参与检查，无法确定调用上下文的匹配仅供复核。动态传入的类和内联样式仍列在 `gaps`。
 - 将 `--json` 换成 `--patch` 可以向标准输出生成只含 `matched` 的统一差异。输出含源码上下文，请保存在本地。命令不写项目文件，不更新测试。应用前检查 Token 在目标应用中的导入、条件类、组件合并和 CSS 覆盖顺序。应用后用真实项目重新编译，在浅色、深色和各交互状态验收。没有候选不代表所有类已治理。
 
 ## 调查设计系统

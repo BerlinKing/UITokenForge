@@ -73,19 +73,147 @@ async function compiledRules(stream) {
       .filter((n) => n.type === "decl")
       .map((d) => [d.prop, d.value, d.important || false]);
     const previous = rules.get(name);
-    // Autoprefixer emits equivalent placeholder selectors. Other repeated
-    // selectors (e.g. a background color and image sharing a key) need review.
-    if (
-      previous &&
-      selector.includes("::placeholder") &&
-      previous.context.includes("::-moz-placeholder") &&
-      JSON.stringify(previous.decls) === JSON.stringify(decls)
-    )
-      rules.delete(name);
-    rules.set(name, rules.has(name) ? null : { decls, context: JSON.stringify(context) });
+    const current = { decls, context: JSON.stringify(context) };
+    // Fold only matching vendor/standard pairs, including media and importance.
+    // Keep both rules ambiguous if either carries a different declaration.
+    const moz = selector.endsWith("::-moz-placeholder");
+    const standard = selector.endsWith("::placeholder");
+    if (previous && (moz || standard) && (moz ? previous.standard : previous.moz)) {
+      const vendor = moz ? current : previous;
+      const normal = moz ? previous : current;
+      const normalized = vendor.decls.filter(
+        ([prop, value, important]) =>
+          !prop.startsWith("-moz-") ||
+          !vendor.decls.some(([key, v, i]) => key === prop.slice(5) && v === value && i === important),
+      );
+      if (
+        vendor.context.replace("::-moz-placeholder", "::placeholder") === normal.context &&
+        JSON.stringify(normalized) === JSON.stringify(normal.decls)
+      ) {
+        rules.set(name, { decls: normal.decls, context: normal.context });
+        return;
+      }
+    }
+    rules.set(name, rules.has(name) ? null : { ...current, moz, standard });
   });
   if (!rules.size) throw Error("No standalone utilities");
   return rules;
+}
+
+// Require the compiled behavior, not just a familiar class name. A project
+// can redefine even w-full or p-0. None of these statuses is patchable.
+function utilityRole(base, decls) {
+  if (!decls?.length) return;
+  // Tailwind adds a content declaration to every before/after pseudo-element.
+  decls = decls.filter(([prop, value]) => prop !== "content" || value !== "var(--tw-content)");
+  if (!decls.length) return;
+  const all = (test) => decls.every(([prop, value]) => test(prop, value));
+  if (
+    /^-?(?:inset(?:-[xy])?|top|right|bottom|left|start|end)-(?:0|1\/2|\[50%\])$/.test(base) &&
+    all(
+      (k, v) =>
+        /^(?:inset(?:-inline-(?:start|end))?|top|right|bottom|left)$/.test(k) &&
+        /^(?:0(?:px)?|-?50%)$/.test(v),
+    )
+  )
+    return "layout";
+  const shift = /^-?translate-([xy])-(?:0|1\/2|\[-?50%\])$/.exec(base);
+  if (
+    shift &&
+    decls.some(([k]) => k === "--tw-translate-" + shift[1]) &&
+    all(
+      (k, v) =>
+        (k === "--tw-translate-" + shift[1] && /^(?:0(?:px)?|-?50%)$/.test(v)) ||
+        (k === "transform" && v.startsWith("translate(var(--tw-translate-x), var(--tw-translate-y))")),
+    )
+  )
+    return "layout";
+  const dimension = /^(min-|max-)?(w|h|size)-(full|auto|fit|screen|\[100vh\]|\[100vw\])$/.exec(base);
+  if (dimension) {
+    const [, prefix = "", axis, scale] = dimension;
+    const properties = (axis === "size" ? ["width", "height"] : [axis === "w" ? "width" : "height"]).map(
+      (key) => prefix + key,
+    );
+    const values = {
+      full: ["100%"],
+      auto: ["auto"],
+      fit: ["fit-content", "-moz-fit-content"],
+      screen: [axis === "w" ? "100vw" : "100vh"],
+      "[100vh]": ["100vh"],
+      "[100vw]": ["100vw"],
+    }[scale];
+    if (
+      all((k, v) => properties.includes(k) && values.includes(v)) &&
+      properties.every((k) => decls.some(([prop]) => prop === k))
+    )
+      return "layout";
+  }
+  if (
+    /^text-(left|center|right|justify|start|end)$/.test(base) &&
+    all((k, v) => k === "text-align" && v === base.slice(5))
+  )
+    return "layout";
+  if (
+    /^(?:[pm][xytrblse]?|gap(?:-[xy])?|(?:min-|max-)?[wh]|size)-0$/.test(base) &&
+    all(
+      (k, v) =>
+        /^(?:(?:padding|margin)(?:-[a-z-]+)?|(?:min-|max-)?(?:width|height)|(?:row-|column-)?gap)$/.test(k) &&
+        /^0(?:px|rem|em|%)?$/.test(v),
+    )
+  )
+    return "reset";
+  if (base === "rounded-none" && all((k, v) => k === "border-radius" && /^0(?:px)?$/.test(v))) return "reset";
+  if (
+    /^border-(none|solid|dashed|dotted|double|hidden)$/.test(base) &&
+    all((k, v) => k === "border-style" && v === base.slice(7))
+  )
+    return "style-keyword";
+  if (
+    /^(?:text|bg|border|fill|stroke)-(?:transparent|inherit|current)$/.test(base) &&
+    all(
+      (k, v) =>
+        /^(?:color|background-color|border-color|fill|stroke)$/.test(k) &&
+        v === base.split("-")[1].replace(/^current$/, "currentColor"),
+    )
+  )
+    return "style-keyword";
+  if (
+    base === "outline-none" &&
+    all(
+      (k, v) =>
+        (k === "outline" && /^(?:none|2px solid transparent)$/.test(v)) ||
+        (k === "outline-offset" && v === "2px"),
+    )
+  )
+    return "reset";
+  if (
+    base === "shadow-none" &&
+    decls.some(([k, v]) => k === "--tw-shadow" && v === "0 0 #0000") &&
+    all(
+      (k, v) =>
+        (/^--tw-shadow(?:-colored)?$/.test(k) && v === "0 0 #0000") ||
+        (k === "box-shadow" &&
+          v ===
+            "var(--tw-ring-offset-shadow, 0 0 #0000), var(--tw-ring-shadow, 0 0 #0000), var(--tw-shadow)"),
+    )
+  )
+    return "reset";
+  if (
+    base === "ring-0" &&
+    decls.some(
+      ([k, v]) => k === "--tw-ring-shadow" && v.includes("calc(0px + var(--tw-ring-offset-width))"),
+    ) &&
+    all((k) => ["--tw-ring-shadow", "--tw-ring-offset-shadow", "box-shadow"].includes(k))
+  )
+    return "reset";
+  if (
+    /^transition(?:-|$)/.test(base) &&
+    decls.some(([k]) => k === "transition-property") &&
+    all((k) => /^(?:-\w+-)?transition-(?:property|timing-function|duration)$/.test(k))
+  )
+    return "transition";
+  if (/^z-/.test(base) && all((k, v) => k === "z-index" && /^-?\d+$/.test(v))) return "review-layer";
+  if (/^(?:animate|duration|delay|ease)-/.test(base)) return "review-motion";
 }
 
 function classify(value, adapters, rules) {
@@ -101,7 +229,7 @@ function classify(value, adapters, rules) {
     const target = rules?.get(to);
     if (target && target.context === source?.context) return target.decls;
   }
-  const missing = rules && /^[\w-]+$/.test(base) && !rules.has(value);
+  const missing = rules && !rules.has(value);
   if (!source && prefix && rules?.has(base)) {
     const fallback = classify(base, adapters, rules);
     if (fallback.to) return { ...fallback, status: "review-rule", to: prefix + fallback.to };
@@ -121,6 +249,7 @@ function classify(value, adapters, rules) {
       return { status: same ? "matched" : "review-rule", to, token, expected };
     }
   }
+  if (missing && base.includes("[")) return { status: "not-in-css" };
   const match = /^(rounded(?:-[trblse]{1,2})?|[pm][xytrblse]?|gap(?:-[xy])?)-(.+)$/.exec(base);
   if (match) {
     const [, utility, scale] = match;
@@ -169,12 +298,12 @@ function classify(value, adapters, rules) {
   if (/var\(--/.test(base) || compiled?.some(([, v]) => /var\(--(?!tw-)/.test(v)))
     return { status: "variable" };
   if (
-    /^(bg|text|border|ring|fill|stroke|outline|from|via|to)-(?:white|black|[a-z]+-\d{2,3}|\[(?:#|rgba?\(|hsla?\())/.test(
+    /^(bg|text|border|ring|fill|stroke|outline|from|via|to|caret|accent)-(?:white|black|[a-z]+-\d{2,3}|\[(?:#|rgba?\(|hsla?\())/.test(
       base,
     )
   )
     return { status: "review-color" };
-  return { status: "unmapped" };
+  return { status: utilityRole(base, compiled) ?? "unmapped" };
 }
 
 export async function tailwindPlan(repo, options) {
