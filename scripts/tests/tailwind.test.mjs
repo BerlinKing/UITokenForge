@@ -129,3 +129,89 @@ test("Tailwind keeps rem relative and reports duplicate utilities and missing th
   assert.equal(lookup("dark:bg-missing").status, "not-in-css");
   assert.equal(plan.counts["review-color"], 1);
 });
+
+test("Structural roles require matching compiled rules and never produce edits", async (t) => {
+  const repo = await fixture(t);
+  await writeFile(
+    path.join(repo, "app/Card.tsx"),
+    '<div className="w-full text-center p-0 bg-transparent h-auto rounded-none z-[420] duration-300 z-[var(--missing)]" />',
+  );
+  const input = String.raw`
+    .w-full{width:100%}.text-center{text-align:center}.p-0{padding:0px}
+    .bg-transparent{background-color:transparent}.h-auto{height:45px}.rounded-none{border-radius:8px}
+    .z-\[420\]{z-index:420}.duration-300{transition-duration:300ms}
+  `;
+  const scan = () => ({ ...options, compiled: Readable.from([input]) });
+  const plan = await tailwindPlan(repo, scan());
+  assert.deepEqual(plan.counts, {
+    layout: 2,
+    reset: 1,
+    "style-keyword": 1,
+    unmapped: 2,
+    "review-layer": 1,
+    "review-motion": 1,
+    "not-in-css": 1,
+  });
+  assert.equal(await tailwindPlan(repo, { ...scan(), patch: true }), "");
+  const uncompiled = await tailwindPlan(repo, options);
+  assert.equal(uncompiled.counts.layout, undefined);
+});
+
+test("Placeholder prefixes collapse only in the same context with equivalent declarations", async (t) => {
+  const repo = await fixture(t);
+  await writeFile(path.join(repo, "app/Card.tsx"), '<input className="placeholder:transition-colors"/>');
+  const moz = String.raw`.placeholder\:transition-colors::-moz-placeholder{-moz-transition-property:color;transition-property:color;transition-duration:150ms}`;
+  const normal = String.raw`.placeholder\:transition-colors::placeholder{transition-property:color;transition-duration:150ms}`;
+  const status = async (input) =>
+    (await tailwindPlan(repo, { ...options, compiled: Readable.from([input]) })).rows[0].status;
+  assert.equal(await status(moz + normal), "transition");
+  assert.equal(await status(normal + moz), "transition");
+  for (const input of [
+    moz + normal + normal,
+    moz.replace(":color", ":opacity") + normal,
+    moz + normal.replace("150ms", "200ms"),
+    moz + "@media print{" + normal + "}",
+  ])
+    assert.equal(await status(input), "ambiguous-rule");
+});
+
+test("Class maps, indexed literals and helper returns are inspected without patching unknown callers", async (t) => {
+  const repo = await fixture(t);
+  await writeFile(
+    path.join(repo, "app/Card.tsx"),
+    `
+    const sizesClasses = {small:"rounded-[8px]",nested:{large:"bg-red-500"}} as const;
+    const toneClass = {primary:"text-label"}[tone];
+    const layers = {normal:{overlayClass:"z-[1000]"}};
+    function variants() {return cn(active && (pressed ? "font-medium" : "gap-2"))}
+  `,
+  );
+  const scan = () => ({ ...options, compiled: Readable.from([css + String.raw`.z-\[1000\]{z-index:1000}`]) });
+  const plan = await tailwindPlan(repo, scan());
+  assert.equal(plan.counts["review-context"], 2);
+  assert.equal(plan.counts["review-layer"], 1);
+  assert.equal(plan.counts.legacy, 1);
+  assert.equal(plan.counts["review-color"], 1);
+  assert.equal(await tailwindPlan(repo, { ...scan(), patch: true }), "");
+});
+
+test("Reports caret, placement, transforms and border style without treating authored dimensions as layout", async (t) => {
+  const repo = await fixture(t);
+  await writeFile(
+    path.join(repo, "app/Card.tsx"),
+    '<input className="caret-accent accent-blue-500 right-space-8 top-[12px] after:inset-0 translate-x-0 [border-style:var(--stroke-style-solid)]"/>',
+  );
+  const compiled = Readable.from([
+    String.raw`
+    .caret-accent{caret-color:var(--color-caret-accent)}
+    .accent-blue-500{accent-color:blue}
+    .right-space-8{right:var(--space-8)}
+    .top-\[12px\]{top:12px}
+    .after\:inset-0::after{content:var(--tw-content);inset:0px}
+    .translate-x-0{--tw-translate-x:0px;transform:translate(var(--tw-translate-x), var(--tw-translate-y))}
+    .\[border-style\:var\(--stroke-style-solid\)\]{border-style:var(--stroke-style-solid)}
+  `,
+  ]);
+  const report = await tailwindPlan(repo, { ...options, compiled });
+  assert.deepEqual(report.counts, { variable: 3, "review-color": 1, unmapped: 1, layout: 2 });
+});

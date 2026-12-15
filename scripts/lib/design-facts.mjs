@@ -13,7 +13,7 @@ const properties = [
   ["blur", /filter/],
   ["motion", /^(animation|transition|transform)/],
 ];
-const utilities = [
+const baseUtilities = [
   ["radius", /^rounded/],
   ["shadow", /^shadow/],
   ["typography", /^(font-|leading-|tracking-|text-(?:xs|sm|base|lg|xl|\d+xl|\[\d+(?:\.\d+)?(?:px|rem|em)))/],
@@ -25,6 +25,13 @@ const utilities = [
   ["motion", /^(transition|animate|duration|ease|delay)/],
   ["layer", /^z-/],
 ];
+// Include utility families outside the original design inventory in Tailwind reports.
+const tailwindExtras = [
+  ["color", /^(?:caret|accent)-/],
+  ["position", /^-?(?:inset(?:-[xy])?|top|right|bottom|left|start|end|translate-[xy])-/],
+  ["stroke", /^\[border-style:/],
+];
+const tailwindUtilities = [...baseUtilities, ...tailwindExtras];
 const refs = (value) => [...new Set([...value.matchAll(/var\(\s*(--[\w-]+)/g)].map((m) => m[1]))];
 function cssContext(node) {
   const selectors = [],
@@ -62,6 +69,7 @@ function cssContext(node) {
 }
 
 export function designFacts(file, text, tokenIndex, tailwind = false) {
+  const utilities = tailwind ? tailwindUtilities : baseUtilities;
   const facts = [],
     gaps = [];
   function add(row) {
@@ -131,7 +139,11 @@ export function designFacts(file, text, tokenIndex, tailwind = false) {
       return;
     }
     const next = (v, more = {}) => classes(v, { ...at, ...more }, depth + 1);
-    if (ts.isTemplateExpression(n)) {
+    if (tailwind && (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isSatisfiesExpression(n)))
+      next(n.expression);
+    else if (tailwind && ts.isElementAccessExpression(n) && ts.isObjectLiteralExpression(n.expression))
+      classMap(n.expression, at.component, depth + 1);
+    else if (ts.isTemplateExpression(n)) {
       next(n.head);
       for (const [before, span] of n.templateSpans.entries()) {
         const left = before ? n.templateSpans[before - 1].literal.text : n.head.text;
@@ -207,8 +219,34 @@ export function designFacts(file, text, tokenIndex, tailwind = false) {
   const fields = (n) =>
     n && ts.isObjectLiteralExpression(n) ? n.properties.filter(ts.isPropertyAssignment) : [];
   const field = (n, key) => fields(n).find((p) => p.name.text === key)?.initializer;
+  // A class map stores utilities in its values. A clsx condition object
+  // stores them in its keys. Never auto-patch a map without call-site context.
+  function classMap(expr, component, depth = 0) {
+    if (depth > 8) {
+      gaps.push({ file, line: line(expr), reason: "class-limit" });
+      return;
+    }
+    if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr))
+      return classMap(expr.expression, component, depth + 1);
+    if (!ts.isObjectLiteralExpression(expr)) return classes(expr, { component, helper: true });
+    for (const prop of expr.properties) {
+      if (ts.isPropertyAssignment(prop)) classMap(prop.initializer, component, depth + 1);
+      else gaps.push({ file, line: line(prop), reason: "dynamic-class" });
+    }
+  }
   function visit(n) {
+    if (tailwind && ts.isPropertyAssignment(n) && /(?:Class|ClassName)$/.test(n.name.text ?? ""))
+      classes(n.initializer, { component: n.name.text, helper: true });
     if (
+      tailwind &&
+      ts.isVariableDeclaration(n) &&
+      ts.isIdentifier(n.name) &&
+      n.initializer &&
+      /(?:Classes|ClassNames|_CLASSES|_CLASS(?:NAMES?)?)$/.test(n.name.text) &&
+      !ts.isStringLiteralLike(n.initializer)
+    )
+      classMap(n.initializer, n.name.text);
+    else if (
       tailwind &&
       ts.isVariableDeclaration(n) &&
       ts.isIdentifier(n.name) &&
@@ -219,8 +257,12 @@ export function designFacts(file, text, tokenIndex, tailwind = false) {
     if (tailwind && ts.isReturnStatement(n) && n.expression) {
       let owner = n.parent;
       while (owner && !ts.isFunctionLike(owner)) owner = owner.parent;
-      if (owner?.name && /ClassNames?$/.test(owner.name.getText(sf)))
-        classes(n.expression, { component: owner.name.getText(sf), helper: true });
+      if (
+        (owner?.name && /ClassNames?$/.test(owner.name.getText(sf))) ||
+        (ts.isCallExpression(n.expression) &&
+          ["cn", "clsx", "classNames", "twMerge"].includes(n.expression.expression.getText(sf)))
+      )
+        classes(n.expression, { component: owner?.name?.getText(sf) ?? "helper", helper: true });
     }
     if (ts.isCallExpression(n) && n.expression.getText(sf) === "cva") {
       const component = ts.isVariableDeclaration(n.parent) ? n.parent.name.getText(sf) : "cva";
