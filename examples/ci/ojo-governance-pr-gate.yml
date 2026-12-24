@@ -1,0 +1,82 @@
+# Example GitHub Actions PR Governance Gate using UITokenForge
+# Copy to .github/workflows/ui-governance-pr-gate.yml and adjust paths to match your repository.
+
+name: UI Governance PR Gate
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "apps/**"
+      - "packages/**"
+      - "src/**"
+      - "governance/**"
+      - "**/tailwind.config.*"
+      - "**/tailwind.preset.*"
+
+permissions:
+  contents: read
+
+jobs:
+  ui-governance:
+    name: Contract Sync, Ratchet Gate & Burn-down Report
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (with base history for incremental diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install UITokenForge CLI
+        run: |
+          git clone --depth 1 https://github.com/BerlinKing/UITokenForge.git /tmp/ui-token-forge
+          npm ci --omit=dev --prefix /tmp/ui-token-forge
+
+      - name: 1. Verify multi-artifact contract sync (tokens, retired list, exports)
+        run: |
+          node /tmp/ui-token-forge/scripts/govern.mjs verify-contract . \
+            --spec governance/spec.json
+
+      - name: 2. Inspect incremental PR diff against origin/main
+        run: |
+          node /tmp/ui-token-forge/scripts/govern.mjs changes . \
+            --base origin/main \
+            --json > /tmp/pr-changes.json
+
+      - name: 3. Enforce modular ratchet & P0/retirement/frozen-stylesheet/cascade gate
+        run: |
+          node /tmp/ui-token-forge/scripts/govern.mjs sweep check . \
+            --baseline governance/ratchet.json \
+            --spec governance/spec.json \
+            --registry governance/registry.json
+
+      - name: 4. Enforce redlines on registered transitional gaps
+        run: |
+          node /tmp/ui-token-forge/scripts/govern.mjs sweep gaps . \
+            --spec governance/spec.json \
+            --registry governance/registry.json
+
+      - name: 5. Generate PR burn-down report
+        if: always()
+        run: |
+          node /tmp/ui-token-forge/scripts/govern.mjs sweep . \
+            --spec governance/spec.json \
+            --registry governance/registry.json \
+            --md /tmp/governance-burn-down.md
+          cat /tmp/governance-burn-down.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload burn-down & diff artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-governance-report
+          path: |
+            /tmp/governance-burn-down.md
+            /tmp/pr-changes.json
+          retention-days: 14

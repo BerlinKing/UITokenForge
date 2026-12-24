@@ -5,6 +5,13 @@ const VAR_REF_REGEX = /var\(\s*(--[A-Za-z0-9_-]+)/g;
 const FOCUS_SELECTOR_REGEX = /:(?:focus|focus-visible)\b/i;
 const INPUT_SELECTOR_REGEX = /\b(?:input|textarea|select|contenteditable)\b/i;
 const FOCUS_VISUAL_PROP_REGEX = /^(?:outline|outline-color|outline-width|outline-style|outline-offset|box-shadow|border|border-color)$/i;
+const CSS_IMPORT_REGEX = /^@import\s+(?:url\(\s*)?(?:"([^"]+)"|'([^']+)'|([^)\s;]+))\s*\)?/i;
+const CONTROL_SELECTOR_REGEX =
+  /(?:^|[\s,>~+])(?:button|input|textarea|select)\b|\[role\s*=\s*["']?(?:button|textbox|combobox|checkbox|switch|radio|tab)["']?\]|\[data-(?:ds|ui|ojo)-[a-z0-9_-]+|\[data-slot\s*=\s*["']?(?:button|input|select|textarea|trigger)["']?\]|\.(?:btn|button|ant-btn|ojo-btn|ds-btn)\b/i;
+const CONTROL_VISUAL_PROP_REGEX =
+  /^(?:color|background(?:-color|-image)?|border(?:-(?:top|right|bottom|left))?(?:-(?:color|width|style|radius))?|box-shadow|outline(?:-(?:color|width|style|offset))?|font-(?:size|weight|family)|padding(?:-(?:top|right|bottom|left|inline|block))?|height|min-height|opacity|fill|stroke)$/i;
+const LOCALE_ATTR_SELECTOR_REGEX =
+  /\[\s*(aria-label|aria-description|aria-placeholder|title|placeholder|alt)\s*(?:[~|^$*]?=)\s*(?:"([^"]+)"|'([^']+)'|([^\]\s]+))\s*(?:[is])?\s*\]/gi;
 
 function stripCssCommentsPreserveLines(text) {
   let out = "";
@@ -70,19 +77,40 @@ export function extractColorLiterals(value) {
 
 export function scanCssFile(relPath, text, { isTokenDefFile = false } = {}) {
   const clean = stripCssCommentsPreserveLines(text);
+  const lineCount = text === "" ? 0 : text.split(/\r?\n/).length;
   const definitions = [];
   const references = [];
   const rawColors = [];
   const focusRules = [];
+  const imports = [];
+  const controlSelectors = [];
+  const localeAttrHooks = [];
+  const allRules = [];
 
   const selectorStack = [];
   let buffer = "";
   let line = 1;
   let declStartLine = 1;
+  let selectorStartLine = 1;
 
   const flushDeclaration = (declText, declLine) => {
     const trimmed = declText.trim();
-    if (!trimmed || trimmed.startsWith("@")) return;
+    if (!trimmed) return;
+    if (trimmed.startsWith("@")) {
+      const impMatch = trimmed.match(CSS_IMPORT_REGEX);
+      if (impMatch) {
+        const specifier = (impMatch[1] ?? impMatch[2] ?? impMatch[3] ?? "").trim();
+        if (specifier && !/^(?:https?:|\/\/|data:)/i.test(specifier)) {
+          imports.push({
+            specifier,
+            file: relPath,
+            line: declLine,
+            evidence: trimmed,
+          });
+        }
+      }
+      return;
+    }
     const colonIdx = trimmed.indexOf(":");
     if (colonIdx <= 0) return;
     const prop = trimmed.slice(0, colonIdx).trim();
@@ -155,6 +183,30 @@ export function scanCssFile(relPath, text, { isTokenDefFile = false } = {}) {
         evidence: `${selector} { ${prop}: ${val} }`,
       });
     }
+
+    // Track control visual override rules (for frozenStylesheets & css.control-visual-takeover)
+    if (
+      selector &&
+      !/^@keyframes\b/i.test(selector) &&
+      CONTROL_VISUAL_PROP_REGEX.test(prop)
+    ) {
+      const normalizedSelector = selector.replace(/\s+/g, " ").trim();
+      const important = /!important\s*$/i.test(val);
+      const declRecord = {
+        file: relPath,
+        line: declLine,
+        selector: normalizedSelector,
+        cssProperty: prop.toLowerCase(),
+        value: val,
+        important,
+        fingerprint: `${normalizedSelector}|${prop.toLowerCase()}`,
+        evidence: `${normalizedSelector} { ${prop}: ${val} }`,
+      };
+      allRules.push(declRecord);
+      if (CONTROL_SELECTOR_REGEX.test(selector)) {
+        controlSelectors.push(declRecord);
+      }
+    }
   };
 
   for (let i = 0; i < clean.length; i += 1) {
@@ -167,8 +219,26 @@ export function scanCssFile(relPath, text, { isTokenDefFile = false } = {}) {
     if (ch === "{") {
       const sel = buffer.replace(/\s+/g, " ").trim();
       selectorStack.push(sel);
+      if (sel && !sel.startsWith("@")) {
+        LOCALE_ATTR_SELECTOR_REGEX.lastIndex = 0;
+        let lm;
+        while ((lm = LOCALE_ATTR_SELECTOR_REGEX.exec(sel)) !== null) {
+          const matchedText = (lm[2] ?? lm[3] ?? lm[4] ?? "").trim();
+          if (!matchedText) continue;
+          localeAttrHooks.push({
+            file: relPath,
+            line: selectorStartLine,
+            selector: sel,
+            attribute: lm[1].toLowerCase(),
+            matchedValue: matchedText,
+            hook: lm[0],
+            evidence: sel,
+          });
+        }
+      }
       buffer = "";
       declStartLine = line;
+      selectorStartLine = line;
       continue;
     }
     if (ch === "}") {
@@ -176,19 +246,22 @@ export function scanCssFile(relPath, text, { isTokenDefFile = false } = {}) {
       selectorStack.pop();
       buffer = "";
       declStartLine = line;
+      selectorStartLine = line;
       continue;
     }
     if (ch === ";") {
       flushDeclaration(buffer, declStartLine);
       buffer = "";
       declStartLine = line;
+      selectorStartLine = line;
       continue;
     }
     if (!buffer.trim() && !/\s/.test(ch)) {
       declStartLine = line;
+      selectorStartLine = line;
     }
     buffer += ch;
   }
 
-  return { definitions, references, rawColors, focusRules };
+  return { lineCount, definitions, references, rawColors, focusRules, imports, controlSelectors, localeAttrHooks, allRules };
 }

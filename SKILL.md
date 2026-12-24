@@ -34,3 +34,11 @@ Use `node <skill-dir>/scripts/batch.mjs preview <root> <manifest.json>` for an e
 ## Optional deliverables
 
 Consult [workflow details](references/optional-workflows.md) only when the task needs an editor, scan report, visual matrix, implementation history or full inventory. Read the [fixed HTML contract](references/fixed-html.md) before generating any HTML. Use [Sweep](references/sweep-contract.md) only for an explicitly confirmed spec. Preserve the original project and present version conflicts and missing adapters before planning migration.
+
+### Large-repo CSS/Tailwind migration & component gaps
+
+- When planning or executing a multi-module CSS/Tailwind migration, consult the [Migration Playbook](docs/migration-playbook.md) and [Sweep Contract](references/sweep-contract.md).
+- Before migrating complex Tailwind 3 `@container`/`@media` rules, `before:`/`after:` arbitrary shorthands, descendant pseudo-classes, or inline CSS variable overrides, run `node <skill-dir>/scripts/govern.mjs sweep verify-cascade <file> --cwd <repo>`.
+- When a standard component capability is missing, record a compliant transitional fallback under `registry.json` `gaps` (queryable via `node <skill-dir>/scripts/govern.mjs sweep gaps <repo>`) rather than permanent `exceptions`; transitional files must still pass all token, dual-theme, focus, and component-override redlines.
+- Keep dedicated secondary business visual systems isolated via `spec.json` `scopedDomains`, and lock retired tokens/legacy stylesheets with `retiredTokens` and `frozenStylesheets`.
+- Before deleting unused CSS or refactoring stylesheets, check `fragileSourceTests` from `map` / `batch draft`, run `node <skill-dir>/scripts/govern.mjs dead-css <repo> [--scope <path>] [--json]` (treating `dead-candidate` and `needs-review` items as candidates requiring human confirmation), and verify contract sync with `node <skill-dir>/scripts/govern.mjs verify-contract <repo> --spec <spec.json>`.

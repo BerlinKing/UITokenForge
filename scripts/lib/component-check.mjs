@@ -1,6 +1,8 @@
 import { realpath, lstat } from "node:fs/promises";
 import path from "node:path";
 import { compareOccurrences } from "./baseline.mjs";
+import { matchGlobList } from "./sweep/schema.mjs";
+import { splitVariants } from "./sweep/tailwind-config.mjs";
 import { generatedAt, readJson, sha } from "./utils.mjs";
 
 const schema = "governui.component-baseline/1";
@@ -205,4 +207,286 @@ export function formatCheck(result) {
     `待核实 ${review.length}，扫描缺口 ${gaps.length}，过期例外 ${exceptions.filter((x) => x.expired).length}`,
     ...blocked.map((x) => `${x.file}:${x.line} ${x.part} ${x.property} ${x.fingerprint}`),
   ].join("\n");
+}
+
+// --- M2 T3: Component external override & CSS boundary guards ---
+
+const LAYOUT_EXACT_UTILITIES = new Set([
+  "block", "inline-block", "inline", "flex", "inline-flex", "grid", "inline-grid",
+  "table", "inline-table", "contents", "hidden",
+  "static", "fixed", "absolute", "relative", "sticky",
+  "isolate", "isolation-auto", "visible", "invisible", "collapse",
+  "shrink", "grow", "truncate", "container",
+]);
+
+const LAYOUT_PREFIX_PATTERNS = [
+  /^(?:w|min-w|max-w|h|min-h|max-h|size|aspect)-/,
+  /^(?:m|mx|my|mt|mr|mb|ml|ms|me)-/,
+  /^(?:inset|top|right|bottom|left|start|end|z|float|clear)-/,
+  /^(?:flex|shrink|grow|basis|order|col|row|grid-cols|grid-rows|grid-flow|auto-cols|auto-rows|gap|justify|items|self|place|content|space-x|space-y)-/,
+  /^(?:overflow|overscroll|pointer-events|select|align|whitespace|break|box)-/,
+];
+
+const ARBITRARY_LAYOUT_PROP_REGEX =
+  /^\[(?:width|min-width|max-width|height|min-height|max-height|margin(?:-(?:top|right|bottom|left|inline|block))?|inset(?:-(?:inline|block))?|top|right|bottom|left|flex(?:-(?:basis|grow|shrink|direction|wrap))?|grid-(?:column|row|area|template-columns|template-rows)|order|gap|row-gap|column-gap|z-index|align-self|justify-self|place-self):/i;
+
+const VISUAL_POLLUTION_EXACT = new Set([
+  "border", "rounded", "shadow", "ring", "outline", "underline", "overline", "line-through",
+  "no-underline", "uppercase", "lowercase", "capitalize", "normal-case", "italic", "not-italic",
+]);
+
+const VISUAL_POLLUTION_PREFIX_PATTERNS = [
+  /^(?:bg|text|border|rounded|shadow|drop-shadow|ring|outline|divide|fill|stroke|from|via|to|accent|caret|placeholder|decoration)-/,
+  /^(?:p|px|py|pt|pr|pb|pl|ps|pe)-/,
+  /^(?:font|leading|tracking|opacity|blur|backdrop|brightness|contrast|grayscale|hue-rotate|invert|saturate|sepia)-/,
+];
+
+export function classifyLayoutSlotToken(rawToken, extraAllowedPatterns = []) {
+  const token = String(rawToken || "").trim();
+  if (!token || token.includes("${")) return { allowed: true, reason: "dynamic-skip" };
+
+  const { base: rawBase } = splitVariants(token);
+  const noImp = rawBase.replace(/^!/, "").replace(/!$/, "");
+  const positive = noImp.startsWith("-") ? noImp.slice(1) : noImp;
+
+  for (const regex of extraAllowedPatterns) {
+    if (regex.test(token) || regex.test(noImp)) {
+      return { allowed: true, reason: "custom-pattern" };
+    }
+  }
+
+  // Explicit visual override denylist wins over everything else
+  if (VISUAL_POLLUTION_EXACT.has(positive) || VISUAL_POLLUTION_PREFIX_PATTERNS.some((re) => re.test(positive))) {
+    return { allowed: false, reason: "visual-utility" };
+  }
+  if (positive.startsWith("[") && positive.endsWith("]")) {
+    if (ARBITRARY_LAYOUT_PROP_REGEX.test(positive)) {
+      return { allowed: true, reason: "arbitrary-layout" };
+    }
+    return { allowed: false, reason: "arbitrary-visual" };
+  }
+
+  if (LAYOUT_EXACT_UTILITIES.has(positive) || LAYOUT_PREFIX_PATTERNS.some((re) => re.test(positive))) {
+    return { allowed: true, reason: "layout-utility" };
+  }
+
+  return { allowed: false, reason: "non-layout-utility" };
+}
+
+function matchesPackageEntry(importerRelPath, importSource, packageEntries) {
+  if (!importSource || !Array.isArray(packageEntries) || packageEntries.length === 0) return false;
+  const cleanSource = importSource.replace(/\\/g, "/").trim();
+
+  // Resolve relative imports against importer directory so relative package paths match too
+  let resolvedRel = null;
+  if (cleanSource.startsWith(".")) {
+    const dir = path.posix.dirname(importerRelPath.replace(/\\/g, "/"));
+    resolvedRel = path.posix.normalize(path.posix.join(dir === "." ? "" : dir, cleanSource));
+  }
+
+  for (const rawEntry of packageEntries) {
+    const entry = String(rawEntry).replace(/\\/g, "/").replace(/\/+$/, "").trim();
+    if (!entry) continue;
+    if (entry.includes("*") || entry.includes("?")) {
+      if (matchGlobList(cleanSource, [entry])) return true;
+      if (resolvedRel && matchGlobList(resolvedRel, [entry])) return true;
+      continue;
+    }
+    if (cleanSource === entry || cleanSource.startsWith(`${entry}/`)) return true;
+    if (resolvedRel && (resolvedRel === entry || resolvedRel.startsWith(`${entry}/`))) return true;
+  }
+  return false;
+}
+
+export function detectComponentBoundaryIssues(relPath, astResult, componentSpec) {
+  const findings = [];
+  if (!componentSpec) return findings;
+  const {
+    packageEntries = [],
+    componentNames = [],
+    forbiddenVisualProps = ["className", "style"],
+    layoutProp = null,
+    allowedLayoutClassPatterns = [],
+    forbidSpreadBypass = true,
+    ownerPaths = [],
+  } = componentSpec;
+
+  if (packageEntries.length === 0 && componentNames.length === 0) return findings;
+  if (ownerPaths.length > 0 && matchGlobList(relPath, ownerPaths)) return findings;
+
+  const allowedNames = componentNames.length > 0 ? new Set(componentNames) : null;
+  const forbiddenSet = new Set(forbiddenVisualProps);
+  const compiledLayoutPatterns = allowedLayoutClassPatterns
+    .map((p) => {
+      try {
+        return new RegExp(p);
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
+
+  for (const usage of astResult.jsxUsages ?? []) {
+    if (usage.isNativeElement) continue;
+    const isFromPackage = matchesPackageEntry(relPath, usage.importSource, packageEntries);
+    if (!isFromPackage) continue;
+
+    const canonicalName = usage.importedName && usage.importedName !== "default"
+      ? usage.importedName
+      : usage.tagName.split(".").pop();
+    if (allowedNames && !allowedNames.has(canonicalName) && !allowedNames.has(usage.tagName)) {
+      continue;
+    }
+
+    for (const prop of usage.props ?? []) {
+      // 1. Spread bypass: {...rest} on governed component
+      if (prop.isSpread) {
+        if (forbidSpreadBypass) {
+          findings.push({
+            tier: "T0",
+            ruleId: "component.visual-override-prop",
+            file: relPath,
+            line: prop.line,
+            value: `<${usage.tagName} ${prop.rawText}>`,
+            evidence: `<${usage.tagName} ${prop.rawText}> (from "${usage.importSource}")`,
+            clusterKey: `component.visual-override-prop:${canonicalName}:spread`,
+            suggestion: `Pass explicit props to <${usage.tagName}> instead of spreading "${prop.rawText}" to prevent visual prop bypass`,
+            reason: `Spread attribute "${prop.rawText}" on standard component <${usage.tagName}> can bypass forbidden visual props (${forbiddenVisualProps.join(", ")})`,
+            autofixable: false,
+            replacement: null,
+          });
+        }
+        continue;
+      }
+
+      // 2. Forbidden visual props: className / style
+      if (prop.name && forbiddenSet.has(prop.name)) {
+        const altHint = layoutProp
+          ? `Use "${layoutProp}" for external layout or standard component variants instead`
+          : "Use standard component variants/props instead of external visual overrides";
+        findings.push({
+          tier: "T0",
+          ruleId: "component.visual-override-prop",
+          file: relPath,
+          line: prop.line,
+          value: `<${usage.tagName} ${prop.name}>`,
+          evidence: `<${usage.tagName} ${prop.rawText}> (from "${usage.importSource}")`,
+          clusterKey: `component.visual-override-prop:${canonicalName}:${prop.name}`,
+          suggestion: `Remove "${prop.name}" on <${usage.tagName}>. ${altHint}`,
+          reason: `Standard component <${usage.tagName}> (from "${usage.importSource}") forbids external "${prop.name}" visual overrides`,
+          autofixable: false,
+          replacement: null,
+        });
+        continue;
+      }
+
+      // 3. Controlled layout slot pollution (e.g. layoutClassName="bg-red-500 p-4")
+      if (layoutProp && prop.name === layoutProp) {
+        const polluted = [];
+        for (const tok of prop.tokens ?? []) {
+          const check = classifyLayoutSlotToken(tok.raw, compiledLayoutPatterns);
+          if (!check.allowed) {
+            polluted.push(tok.raw);
+          }
+        }
+        if (polluted.length > 0) {
+          const uniquePolluted = [...new Set(polluted)];
+          findings.push({
+            tier: "T0",
+            ruleId: "component.layout-slot-pollution",
+            file: relPath,
+            line: prop.line,
+            value: uniquePolluted.join(" "),
+            evidence: `<${usage.tagName} ${prop.rawText}>`,
+            clusterKey: `component.layout-slot-pollution:${canonicalName}:${uniquePolluted[0]}`,
+            suggestion: `Remove visual classes (${uniquePolluted.join(", ")}) from "${layoutProp}" on <${usage.tagName}>; keep only positioning, sizing, margin, and flex/grid classes`,
+            reason: `Layout slot "${layoutProp}" on <${usage.tagName}> only permits external layout utilities, not visual styling`,
+            autofixable: false,
+            replacement: null,
+          });
+        }
+      }
+    }
+  }
+
+  return findings;
+}
+
+const DS_CONTROL_ATTR_REGEX = /\[data-(?:ds|ui|ojo)-[a-z0-9_-]+|\[data-slot\s*=\s*["']?(?:button|input|select|textarea|trigger)["']?\]/i;
+
+export function detectCssBoundaryIssues(
+  relPath,
+  cssScan,
+  { componentSpec = null, isTokenDefFile = false, checkComponentOverrides = true, checkLocaleAttrHook = true } = {}
+) {
+  const findings = [];
+
+  // 1. css.locale-attr-hook (T0): localized copy attribute used as CSS hook
+  if (checkLocaleAttrHook) {
+    for (const hook of cssScan.localeAttrHooks ?? []) {
+      findings.push({
+        tier: "T0",
+        ruleId: "css.locale-attr-hook",
+        file: relPath,
+        line: hook.line,
+        value: hook.hook,
+        evidence: hook.evidence,
+        clusterKey: `css.locale-attr-hook:${hook.attribute}`,
+        suggestion: `Replace localized copy selector "${hook.hook}" with a locale-independent hook such as [data-slot="..."], [data-testid="..."], or a semantic class`,
+        reason: `CSS selector depends on localized text attribute "${hook.attribute}" ("${hook.matchedValue}"), which breaks under i18n or copy updates`,
+        autofixable: false,
+        replacement: null,
+      });
+    }
+  }
+
+  // 2. css.control-visual-takeover (T0): business CSS taking over standard control visuals
+  if (checkComponentOverrides && !isTokenDefFile) {
+    const ownerPaths = componentSpec?.ownerPaths ?? [];
+    const isOwnerFile = ownerPaths.length > 0 && matchGlobList(relPath, ownerPaths);
+    if (!isOwnerFile) {
+      const customSelectors = (componentSpec?.controlSelectors ?? []).filter(Boolean);
+      const seen = new Set();
+
+      const candidates = customSelectors.length > 0
+        ? (cssScan.allRules ?? [])
+        : (cssScan.controlSelectors ?? []);
+      const defaultControlSet = new Set((cssScan.controlSelectors ?? []).map((c) => `${c.line}:${c.fingerprint}`));
+
+      for (const rule of candidates) {
+        const isDefaultControl = defaultControlSet.has(`${rule.line}:${rule.fingerprint}`);
+        const matchesCustom = customSelectors.some((sel) => rule.selector.includes(sel));
+        if (!isDefaultControl && !matchesCustom) continue;
+
+        const isDescendantOrCompound = /[\s>~+]/.test(rule.selector);
+        const isDsHook = DS_CONTROL_ATTR_REGEX.test(rule.selector) || matchesCustom;
+        const shouldFlag = componentSpec
+          ? (isDescendantOrCompound || isDsHook || rule.important)
+          : (isDsHook || (isDefaultControl && rule.important));
+
+        if (!shouldFlag) continue;
+        const dedup = `${rule.line}:${rule.fingerprint}`;
+        if (seen.has(dedup)) continue;
+        seen.add(dedup);
+
+        findings.push({
+          tier: "T0",
+          ruleId: "css.control-visual-takeover",
+          file: relPath,
+          line: rule.line,
+          value: rule.fingerprint,
+          evidence: rule.evidence,
+          clusterKey: `css.control-visual-takeover:${rule.selector}`,
+          suggestion: `Remove external control visual override "${rule.selector} { ${rule.cssProperty}: ... }" and use standard component variants or tokens`,
+          reason: rule.important
+            ? `Business CSS overrides standard control visual property "${rule.cssProperty}" using !important`
+            : `Business CSS overrides standard control visual property "${rule.cssProperty}" via selector "${rule.selector}"`,
+          autofixable: false,
+          replacement: null,
+        });
+      }
+    }
+  }
+
+  return findings;
 }

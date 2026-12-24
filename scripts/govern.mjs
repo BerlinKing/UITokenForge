@@ -6,6 +6,8 @@ import { auditRepository } from "./lib/audit.mjs";
 import { reconRepository, writeRecon } from "./lib/element-recon.mjs";
 import { compareBaseline, createBaseline } from "./lib/baseline.mjs";
 import { validateReviewBrief } from "./lib/brief.mjs";
+import { formatContractSyncTerminal, verifyContract } from "./lib/contract-sync.mjs";
+import { formatDeadCssTerminal, scanDeadCss } from "./lib/dead-css.mjs";
 import { submitGovernance } from "./lib/delivery.mjs";
 import { implementGovernance } from "./lib/implementation.mjs";
 import { extractStyleLibrary, styleLibraryFromReport } from "./lib/library.mjs";
@@ -14,11 +16,12 @@ import { createGovernanceSnapshot } from "./lib/governance-snapshot.mjs";
 import { createVisualRegression, writeVisualRegression } from "./lib/regression.mjs";
 import { terminalSummary, writeReportArtifacts } from "./lib/report.mjs";
 import { buildTokenContract } from "./lib/token-contract.mjs";
-import { sweepRepository } from "./lib/sweep/engine.mjs";
+import { inspectSweepGaps, sweepRepository } from "./lib/sweep/engine.mjs";
 import { applySweepFixes } from "./lib/sweep/fixer.mjs";
-import { formatHtmlDashboard, formatMarkdownReport, formatTerminalReport } from "./lib/sweep/format.mjs";
+import { formatGapsTerminal, formatHtmlDashboard, formatMarkdownReport, formatTerminalReport } from "./lib/sweep/format.mjs";
 import { discoverProject, formatInitTerminal, writeInitArtifacts } from "./lib/sweep/init.mjs";
 import { compareRatchetBaseline, createRatchetBaseline, formatRatchetTerminal } from "./lib/sweep/ratchet.mjs";
+import { formatVerifyCascadeTerminal, verifyCascadeForFile } from "./lib/sweep/tailwind-cascade.mjs";
 import { readJson } from "./lib/utils.mjs";
 
 function usage() {
@@ -52,7 +55,11 @@ function usage() {
   govern.mjs sweep <repo> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--json] [--md <file>] [--html [file]] [--out <dir>]
   govern.mjs sweep accept <repo> --out <ratchet.json> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>]
   govern.mjs sweep check <repo> --baseline <ratchet.json> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--json]
-  govern.mjs sweep fix <repo> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--tiers T0] [--write] [--json]`;
+  govern.mjs sweep fix <repo> [--spec <spec.json>] [--registry <registry.json>] [--scope <dir>] [--tiers T0] [--write] [--json]
+  govern.mjs sweep gaps <repo> [--spec <spec.json>] [--registry <registry.json>] [--gap <gapId>] [--status open|resolved|wont-fix|all] [--json]
+  govern.mjs sweep verify-cascade <file> [--cwd <dir>] [--repo <dir>] [--json]
+  govern.mjs verify-contract <repo> --spec <spec.json> [--machine-contract <file>] [--component-entry <file>] [--json]
+  govern.mjs dead-css <repo> [--scope <path>] [--json]`;
 }
 
 function option(args, name) {
@@ -272,8 +279,46 @@ async function main() {
     return;
   }
 
+  if (command === "dead-css") {
+    if (!subcommand) throw new Error("dead-css requires a repository path");
+    const report = await scanDeadCss(subcommand, { scope: option(args, "--scope") });
+    if (args.includes("--json")) printJson(report);
+    else process.stdout.write(`${formatDeadCssTerminal(report)}\n`);
+    return;
+  }
+
+  if (command === "verify-contract") {
+    if (!subcommand) throw new Error("verify-contract requires a repository path");
+    const specPath = option(args, "--spec");
+    if (!specPath) throw new Error("verify-contract requires --spec <spec.json>");
+    const machineContractFile = option(args, "--machine-contract");
+    const componentEntry = option(args, "--component-entry");
+    const result = await verifyContract(subcommand, {
+      specPath,
+      ...(machineContractFile ? { machineContractFile } : {}),
+      ...(componentEntry ? { componentEntryFiles: componentEntry.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+    });
+    if (args.includes("--json")) printJson(result);
+    else process.stdout.write(`${formatContractSyncTerminal(result)}\n`);
+    if (!result.passed) process.exitCode = 2;
+    return;
+  }
+
   if (command === "sweep") {
-    const isAction = subcommand === "init" || subcommand === "accept" || subcommand === "check" || subcommand === "fix";
+    if (subcommand === "verify-cascade") {
+      const targetFile = args[2];
+      if (!targetFile) throw new Error("sweep verify-cascade requires a file path");
+      const result = await verifyCascadeForFile(targetFile, {
+        cwd: option(args, "--cwd") || process.cwd(),
+        repoRoot: option(args, "--repo"),
+      });
+      if (args.includes("--json")) printJson(result);
+      else process.stdout.write(`${formatVerifyCascadeTerminal(result)}\n`);
+      if (!result.passed) process.exitCode = 2;
+      return;
+    }
+
+    const isAction = subcommand === "init" || subcommand === "accept" || subcommand === "check" || subcommand === "fix" || subcommand === "gaps";
     const repo = isAction ? args[2] : subcommand;
     if (!repo) throw new Error("sweep requires a repository path");
 
@@ -317,6 +362,18 @@ async function main() {
       if (args.includes("--json")) printJson(comparison);
       else process.stdout.write(`${formatRatchetTerminal(comparison)}\n`);
       if (!comparison.passed) process.exitCode = 2;
+      return;
+    }
+
+    if (subcommand === "gaps") {
+      const gapsResult = await inspectSweepGaps(repo, {
+        ...sweepOpts,
+        gapId: option(args, "--gap"),
+        status: option(args, "--status") || "all",
+      });
+      if (args.includes("--json")) printJson(gapsResult);
+      else process.stdout.write(`${formatGapsTerminal(gapsResult)}\n`);
+      if (gapsResult.summary.withRedlineViolations > 0) process.exitCode = 2;
       return;
     }
 

@@ -13,6 +13,7 @@ import { compareVisual, visualStore } from "./visual.mjs";
 import { observe } from "./probe.mjs";
 import { bind } from "./design.mjs";
 import { designFacts } from "./design-facts.mjs";
+import { scanFragileSourceTests } from "./fragile-tests.mjs";
 
 // Reuse the read-only theme resolver on this exact snapshot, including
 // the original source reconstructed during recovery.
@@ -246,7 +247,15 @@ export async function batch(action, root, m, approve, home = homedir(), signal) 
     }
     return { status: "verified", completed };
   }
-  if (action === "draft") return draft(inv, m.token);
+  if (action === "draft") {
+    const drafted = draft(inv, m.token);
+    const targetCssFiles = [...inv.sources.keys()].filter((f) => /\.(?:css|scss|sass|less)$/i.test(f));
+    const fragileSourceTests = await scanFragileSourceTests(inv.root, {
+      targetCssFiles,
+      targetTokens: m.token ? [m.token] : [],
+    });
+    return fragileSourceTests.length ? { ...drafted, fragileSourceTests } : drafted;
+  }
   if (action === "identity") return { project: inv.project, source: inv.source };
   if (action === "assets") return reviewAsset(inv, m.asset);
   if (action === "delete") return cleanup(inv, m, approve, home, signal);

@@ -40,6 +40,7 @@ export function markdownReport(report) {
     `- Component owner candidates: ${report.componentOwners.length}`,
     `- Review-required groups: ${report.conflicts.length}`,
     `- Findings: ${report.findings.length} (${severity.high ?? 0} high, ${severity.medium ?? 0} medium, ${severity.low ?? 0} low)`,
+    ...(report.gaps?.total ? [`- Transitional gaps (isolated from completed & exceptions): ${report.gaps.open ?? 0} open / ${report.gaps.total} total`] : []),
     "",
     "## Classification evidence",
     "",
@@ -97,6 +98,7 @@ export function terminalSummary(report) {
     `Components: ${report.componentCandidates.length} candidates / ${report.componentOwners.length} owner candidates`,
     `Review groups: ${report.conflicts.length}`,
     `Findings: ${report.findings.length} (${severity.high ?? 0} high, ${severity.medium ?? 0} medium, ${severity.low ?? 0} low)`,
+    ...(report.gaps?.total ? [`Transitional gaps: ${report.gaps.open ?? 0} open / ${report.gaps.total} total (isolated from completed & exceptions)`] : []),
     `Unassessed: ${report.scan.unassessedAreas.length} areas`,
   ].join("\n");
 }
