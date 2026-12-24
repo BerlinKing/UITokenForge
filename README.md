@@ -1,197 +1,162 @@
 # UITokenForge
 
-**Understand the styles in your frontend. Define shared tokens. Review changes with evidence.**
+**Static UI governance for design tokens, component boundaries, and large-scale Tailwind CSS migrations.**
 
-UITokenForge offers a standalone Govern UI CLI and a Codex Skill. Both use local tools to inventory styles, trace Token usage across components and verify scoped UI changes. The CLI can use your own model credentials. The Skill uses its host.
+UITokenForge provides a local CLI (`govern-ui` / `scripts/govern.mjs`) and a Codex Skill (`ui-token-forge`). All analysis runs locally via TypeScript AST and PostCSS without executing target repository code.
 
-Start with a single page or module. Expand into a shared governance workflow when you need it.
+## Capabilities
 
-## What you can do
+- **Token & dual-theme enforcement**: validates canonical semantic tokens, `.dark` parity, cross-property usage, primitive isolation, and Tailwind config bindings (`Route A` scoped and `Route B` global).
+- **Tailwind 3 compile-time cascade guards**: detects overlapping `@container`/`@media` breakpoint inversions, arbitrary shorthand-resets-longhand (`mask`, `background`, `animation`, `border`, `outline`, `transition`), descendant pseudo-class leaks (`[&_.child]:hover:`), and inline CSS variable shadowing; supports single-file PostCSS/Tailwind compile-order verification (`sweep verify-cascade`).
+- **Two-stage retirement locks**: blocks retired token resurrection (`retiredTokens`, unexemptable `P0`) across CSS, TSX/JS, and Tailwind config; contains legacy stylesheets with monotonic-shrink `frozenStylesheets` allowlists (`maxLines`, forbidden control selectors, stale allowlist alerts).
+- **Component boundary guards**: blocks external `className`/`style`/`{...rest}` overrides on standard components, visual pollution inside controlled layout slots (`layoutClassName`), business CSS control takeovers, and locale-coupled selectors (`[aria-label="..."]`, `[title="..."]`).
+- **Multi-artifact contract sync (`verify-contract`)**: checks bidirectional drift across CSS token definitions, `spec.json`, `retiredTokens`, external machine contracts (`design-system.json`), and static TypeScript component entry exports.
+- **Transitional `gaps` & `scopedDomains`**: tracks redline-compliant component fallbacks in `registry.json` separately from `completed` and permanent `exceptions` (`sweep gaps`), and enforces bidirectional boundaries for secondary business domains (`--commerce-*`, `--marketing-*`).
+- **Migration hygiene**: flags fragile `readFileSync` / `?raw` CSS regex tests (`fragile-source-test`) in `map` / `batch draft` and scans zero-reference CSS classes and orphan `@keyframes` (`dead-css`), downgrading dynamic class concatenation to `needs-review`.
+- **Interactive investigation & offline workbenches**: supports read-only product maps, Git diff checks, component ownership baselines, previewed migrations with Playwright visual verification, and offline HTML token/audit workbenches.
 
-- Inspect Token definitions, CSS aliases, direct style values, and UI assets with source locations.
-- Explore a standalone offline scan report, with category filters and source attribution.
-- Define and edit semantic Tokens across 12 atomic categories, with typed properties and previews.
-- Export a Token specification and design manual for durable handoff.
-- Ask Codex to review contextual mappings, apply authorized changes, and record verification gaps.
-- Compare historical findings against a baseline to identify new high-confidence debt.
+## How It Works
 
-Equal values do not necessarily have equal meanings. A missing static reference does not prove an asset is safe to delete. Source analysis does not prove visual or runtime correctness.
-
-## For individuals and teams
-
-| | Individual designers and developers | Product teams |
-|---|---|---|
-| Start with | One page, feature, or module | An agreed product scope and module map |
-| Review | Existing styles and proposed Tokens | Shared owners, contextual mappings, and batch decisions |
-| Keep | Scan report, Token specification, design manual | Versioned decisions, execution receipts, and verification records |
-
-The same core workflow supports both. Team records are maintained through Codex and exported files; UITokenForge does not provide a hosted collaboration service.
-
-## Standalone CLI preview
-
-Try a label-only investigation with `npm start -- ask "Where does the Save button text color come from?" --project scripts/tests/fixtures/agent`. The runtime can plan, locate controls, inspect styles and follow shared consumers. See the [interactive walkthrough](docs/cli.md#目标驱动的调查与执行) for reviewed static button migrations, browser verification, recovery and internal SVG trials. The default session is read-only. Execution requires separate terminal approvals. Real provider acceptance for this revision is pending.
-
-Run the local tools with Node.js 20+ and Git. From this checkout, run `npm ci`, then `npm start -- map /path/to/frontend` or `npm start -- changes /path/to/frontend`. Both work without Codex or an API key. The optional `connect` command tests OpenAI tool calling. Use `npm start -- ask "Where does the text color come from?" --project scripts/tests/fixtures/agent --at packages/ui/Button.tsx:4` for a read-only, model-assisted trace with your own key. See the [CLI guide](docs/cli.md) for local installation and credential handling.
-
-Use [the Tailwind command](docs/cli.md#tailwind-与共享-token) to compare utility classes with your shared preset and CSS variables. Supply compiled CSS to preview a local patch for matching rules.
-
-### Check component ownership
-
-After building, try the bundled source fixture locally.
-
-```sh
-node dist/cli.js components scripts/tests/fixtures/component-gate --contract contract.json --baseline scripts/tests/baselines/button.json --json
+```mermaid
+flowchart LR
+  S["spec.json<br/>Tokens, Locks, Components, Domains"] --> E["Sweep Engine<br/>TS AST + PostCSS (Read-Only)"]
+  R["registry.json<br/>Exceptions, Decisions, Gaps"] --> E
+  E --> F["Tiered Findings<br/>P0 / T0 / T1 / T2"]
+  F --> B["ratchet.json<br/>Module Ratchet + Unexemptable P0 Gate"]
+  B --> CI["PR Gate & Burn-Down Report"]
 ```
 
-The example has one existing radius override and one dynamic class to review. Add `--enforce` after reviewing the trial. New confirmed overrides without a valid exception exit with code 2. A failed scan exits with code 1. [Baseline review and expiry](docs/cli.md#o6-组件增量检查) cover initial setup and cleanup. Reports can include private file paths and style values. Keep them local. This command uses no model or network.
+### Governance Contracts
 
-### Review a scoped change
+| File | Schema | Purpose |
+|---|---|---|
+| `spec.json` | `uitokenforge.spec/2` | Source of truth for `canonicalTokens`, `primitives`, `legacyTokens`, `retiredTokens`, `frozenStylesheets`, `scopedDomains`, `components`, and `contractSync`. |
+| `registry.json` | `uitokenforge.registry/2` | Human memory for `ignoredPaths`, permanent `exceptions`, resolved T2 `decisions`, and redline-enforced transitional `gaps`. |
+| `ratchet.json` | `uitokenforge.ratchet/2` | Per-module baseline locking clean modules at `0`, enforcing monotonic debt reduction, and blocking allowlist expansion or new `P0` issues. |
 
-Run `npm run build`, then `node dist/cli.js batch draft /path/to/frontend --color-action` to inspect the expected state matrix. A draft supplies candidate locations and leaves coverage unverified. Fill in the product intent, bindings and browser steps before using `batch preview`. See the [batch guide](docs/cli.md#本地批次) for the interactive approval, rollback and privacy boundaries. The CLI and Skill share this gate. The legacy scripts remain available separately.
+### Severity Tiers
 
-## Install the Codex Skill
+| Tier | Meaning | Gate Behavior |
+|---|---|---|
+| `P0` | Broken or unexemptable violations (missing `.dark`, undefined `var(--*)`, Tailwind cascade inversion/shorthand reset, `retiredTokens` resurrection, unauthorized `frozenStylesheets` import) | Fails `sweep check` immediately (`retiredTokens` and unauthorized frozen imports cannot be exempted) |
+| `T0` | Zero-ambiguity deterministic violations (1:1 legacy token, primitive usage, cross-property misuse, component override/slot pollution, descendant pseudo leak, scoped-domain leak, stale allowlist) | Safe for deterministic fix or targeted cleanup |
+| `T1` | Repeatable batch patterns (Tailwind palette colors, inline CSS variable shadowing) | Clustered for batch decision |
+| `T2` | Ambiguous semantic choices (`bg-black`, `bg-white`, raw hex/rgb) | Recorded once in `registry.json` `decisions` and promoted to `T0` |
 
-The Skill uses Git, Codex, and Node.js 20 or newer.
+## Quickstart
 
-For a new installation:
+Requires Node.js 20+ and Git.
+
+```bash
+git clone https://github.com/BerlinKing/UITokenForge.git
+cd UITokenForge
+npm ci
+npm run build
+```
+
+### 1. Discover & initialize governance contracts
+
+```bash
+node scripts/govern.mjs sweep init /path/to/repo --out /path/to/repo/governance
+```
+
+### 2. Verify contract sync & run sweep
+
+```bash
+# Check zero drift between CSS token files, spec.json, retiredTokens, and component exports
+node scripts/govern.mjs verify-contract /path/to/repo --spec /path/to/repo/governance/spec.json
+
+# Run full sweep and write JSON + Markdown + optional HTML dashboard
+node scripts/govern.mjs sweep /path/to/repo \
+  --spec /path/to/repo/governance/spec.json \
+  --registry /path/to/repo/governance/registry.json \
+  --out /tmp/sweep-report --html
+```
+
+### 3. Lock baseline & enforce ratchet gate
+
+```bash
+# Accept current state as per-module ratchet baseline
+node scripts/govern.mjs sweep accept /path/to/repo \
+  --spec /path/to/repo/governance/spec.json \
+  --registry /path/to/repo/governance/registry.json \
+  --out /path/to/repo/governance/ratchet.json
+
+# Gate PRs (exit code 2 on regression, new P0, retired resurrection, or allowlist expansion)
+node scripts/govern.mjs sweep check /path/to/repo \
+  --baseline /path/to/repo/governance/ratchet.json \
+  --spec /path/to/repo/governance/spec.json \
+  --registry /path/to/repo/governance/registry.json
+```
+
+### 4. Targeted checks during migration
+
+```bash
+# Verify Tailwind 3 compile-time cascade order for a single file (static + host PostCSS/Tailwind if installed)
+node scripts/govern.mjs sweep verify-cascade /path/to/repo/src/Card.tsx --cwd /path/to/repo
+
+# List transitional gaps and backfill file batches (exit code 2 if any gap file violates redlines)
+node scripts/govern.mjs sweep gaps /path/to/repo \
+  --spec /path/to/repo/governance/spec.json \
+  --registry /path/to/repo/governance/registry.json
+
+# Scan zero-reference CSS selectors and orphan @keyframes (advisory candidates only)
+node scripts/govern.mjs dead-css /path/to/repo --scope src
+
+# Map product routes/dependencies and warn on fragile readFileSync/?raw CSS regex tests
+node scripts/govern.mjs map /path/to/repo
+
+# Check incremental Git diff impact
+node scripts/govern.mjs changes /path/to/repo --base origin/main
+
+# Enforce component ownership baseline on a fixture or repo
+node dist/cli.js components scripts/tests/fixtures/component-gate \
+  --contract contract.json --baseline scripts/tests/baselines/button.json --enforce
+```
+
+## Migration Playbook & CI Gate
+
+- 9-phase React + Tailwind migration guide, cascade trap cheat sheet, `scopedDomains` vs `gaps` decision tree, and fragile test refactoring examples: [docs/migration-playbook.md](docs/migration-playbook.md).
+- Copy-pasteable GitHub Actions PR gate workflow (`verify-contract` + `changes` + `sweep check` + `sweep gaps` + PR burn-down summary): [examples/ci/ojo-governance-pr-gate.yml](examples/ci/ojo-governance-pr-gate.yml).
+
+## Install as a Codex Skill
 
 ```bash
 git clone https://github.com/BerlinKing/UITokenForge.git "${CODEX_HOME:-$HOME/.codex}/skills/ui-token-forge"
 npm ci --omit=dev --prefix "${CODEX_HOME:-$HOME/.codex}/skills/ui-token-forge"
 ```
 
-If that directory already exists, compare and preserve your local changes before updating it. Invoke the Skill as `$ui-token-forge` once it is available in your Codex session.
+Invoke with `$ui-token-forge`. See [SKILL.md](SKILL.md) for agent trigger rules and local tool boundaries.
 
-Element-level TSX reconnaissance additionally requires an installed TypeScript parser. Browser verification requires a browser and suitable automation tooling. Resolving package icon geometry may require the target project's installed dependencies. These are optional for the first scan.
+## Standalone Interactive CLI & Offline Reports
 
-## Quick start in Codex
+- Model-assisted read-only trace (uses your own API key via `connect` or environment variables):
+  ```bash
+  npm start -- ask "Where does the Save button text color come from?" --project scripts/tests/fixtures/agent
+  ```
+- Offline style library & HTML workbench:
+  ```bash
+  node scripts/govern.mjs library /path/to/repo --out /tmp/govern-ui-scan
+  ```
+- Full CLI reference (scoped `migrate`, `batch`, `asset`, `token`, `tailwind`, `components`): [docs/cli.md](docs/cli.md).
+- Rule definitions & contract schemas: [references/sweep-contract.md](references/sweep-contract.md), [references/rules.md](references/rules.md), [references/module-governance.md](references/module-governance.md).
 
-For an individual project:
+## Boundaries
 
-```text
-Use $ui-token-forge to inspect this frontend's styles. Start with the settings page,
-show the scan report, and identify which source observations need review.
-```
-
-For a team:
-
-```text
-Use $ui-token-forge to map this frontend's modules and inspect shared style owners.
-Prepare a Token specification and propose a small migration batch with affected
-pages and states. Explain what has been verified and what remains unresolved.
-```
-
-For Token definition:
-
-```text
-Use $ui-token-forge to prepare an editable semantic Token specification from the
-inspected source. Keep observed values separate from proposed defaults.
-```
-
-Specify the scope you want. Generating reports and confirming a specification do not authorize application changes or GitHub publication.
-
-## Try the scanner directly
-
-Run these commands from the installed UITokenForge directory:
-
-```bash
-node scripts/govern.mjs library /path/to/frontend --out /tmp/govern-ui-scan
-```
-
-Open `/tmp/govern-ui-scan/scan.html`. The output also contains `scan-data.json` and `style-library-detail.html` for detailed evidence and aliases. Store reports outside the scanned repository.
-
-Try the bundled fixture without a separate application:
-
-```bash
-node scripts/govern.mjs library scripts/tests/fixtures/migrate --out /tmp/govern-ui-demo
-```
-
-Fixture results demonstrate the tool; they are not acceptance evidence for your application.
-
-## Workflow and outputs
-
-| Stage | Purpose | Entry | How it is produced |
-|---|---|---|---|
-| Scan | Source inventory and factual clues | `scan.html` | `govern.mjs library`; optional `recon` detail |
-| Specify | Editable semantic Tokens and typed bindings | `token-spec.html` | `framework.mjs` with explicit input |
-| Review | Contextual mappings and governance decisions | `governance-audit.html` | `artifacts.mjs` with evidence supplied by Codex |
-| Report | Actual scoped outcomes and remaining verification gaps | `governance-report.html` | `artifacts.mjs` with outcome records supplied by Codex |
-
-The four stages can be used progressively. A single scan does not require a complete migration. Missing stages display as not produced.
-
-The Token editor covers Color, Typography, Icons, Shadows, Stroke, Radius, Spacing/sizing, Opacity, Blur/filter, Layers, Motion, and Responsive layout. Proposed defaults are not observations or confirmed adoption. Icons use actual assets; missing previews or usage sizes remain unresolved.
-
-HTML works offline. Browser storage is a draft cache: export JSON before handing decisions to another person or environment. Editing the HTML does not update generated CSS or application source.
-
-See [Token editor inputs](references/atomic-framework.md), [element-level reconnaissance](references/element-reconnaissance.md), and [artifact inputs and rendering](references/fixed-html.md).
-
-## Team baseline checks
-
-After reviewing the initial findings and excluded scope:
-
-```bash
-node scripts/govern.mjs baseline accept /path/to/frontend --out /tmp/govern-ui-baseline.json
-node scripts/govern.mjs check /path/to/frontend --baseline /tmp/govern-ui-baseline.json
-```
-
-Keep the reviewed baseline with your team's records. The check compares findings and gates newly added high-confidence, high-severity findings; it does not prove design quality or replace runtime verification.
-
-## Large-repo migration playbook & CI gate
-
-For multi-module React + Tailwind migrations, see the 9-phase [Large-Repo Design System Migration Playbook](docs/migration-playbook.md) and the ready-to-use GitHub Actions workflow [examples/ci/ojo-governance-pr-gate.yml](examples/ci/ojo-governance-pr-gate.yml). Key v2 governance commands:
-
-- `node scripts/govern.mjs sweep init <repo> --out governance/` — auto-discover modules, Tailwind setup, tokens, and candidate `scopedDomains`.
-- `node scripts/govern.mjs sweep check <repo> --baseline governance/ratchet.json --spec governance/spec.json --registry governance/registry.json` — modular ratchet gate covering Tailwind 3 compile-time cascade traps, `retiredTokens` blacklists, `frozenStylesheets` monotonic-shrink locks, component override boundaries, and `scopedDomains`.
-- `node scripts/govern.mjs sweep verify-cascade <file> --cwd <repo>` — static + optional PostCSS/Tailwind compile-order verification for a single file.
-- `node scripts/govern.mjs sweep gaps <repo> --spec governance/spec.json --registry governance/registry.json` — track redline-compliant transitional fallbacks (`registry.gaps`) and generate backfill replacement lists.
-- `node scripts/govern.mjs verify-contract <repo> --spec governance/spec.json` — verify zero drift across CSS token sources, `spec.json`, `retiredTokens`, external `design-system.json`, and component entry exports.
-- `node scripts/govern.mjs dead-css <repo> [--scope <path>] [--json]` — scan zero-reference CSS class selectors and orphan `@keyframes` candidates (flagging dynamic class concatenation as `needs-review`).
-
-## Upgrading from GovernUI
-
-The Skill is now named `ui-token-forge` and the repository is `BerlinKing/UITokenForge`. Existing installations should preserve local edits and rename the Skill directory to `ui-token-forge` before updating; the Skill metadata and invocation use the new name.
-
-Export filenames, JSON schema identifiers, browser draft storage keys, environment variables, and the `scripts/govern.mjs` command retain their existing identifiers for compatibility. The rename does not migrate or invalidate saved project decisions.
-
-## Current boundaries
-
-- Module maps, review decisions, batch authorization, and execution receipts require Codex and source inspection; they are not automatically discovered or enforced end to end.
-- The main scanner uses static heuristics. Finding a framework does not mean every syntax or runtime style in that framework is supported.
-- Scan exclusions and unresolved observations must be reviewed before consolidation or deletion.
-- Review and outcome pages render explicit records; the renderer cannot independently prove that source changes were applied or visually verified.
-- Visual regression consumes supplied screenshots and a state manifest. It does not capture the application's states automatically.
-- `review` is a legacy diagnostic generator. Its Token contract uses schema 2; `implement` currently expects schema 1. Their exports cannot be connected directly. Framework and audit exports are separate formats too.
-- `implement` and `submit` are experimental advanced helpers. The executor requires an explicitly qualified schema-1 contract bound to the inspected source baseline, matching decision identities, and exact declaration evidence. Source drift blocks execution; this does not make review-v2 or framework/audit exports compatible. See [the execution contract](references/implementation-schema.md).
-- The scanner and HTML do not upload your project by themselves. Your Codex environment and any tools you explicitly invoke have their own data handling behavior.
+- Static analysis never executes repository code and cannot prove runtime visual, responsive, or interaction equivalence; pair automated gates with dual-theme visual checks.
+- Equal color values do not imply identical semantics; missing static references (`dead-css`, `asset inspect`) are review candidates, never automatic deletion proof.
+- Write operations (`sweep fix --write`, `migrate apply`, `batch apply`, `asset delete`) are opt-in and require explicit authorization.
+- All scans, reports, and visual baselines stay local unless you explicitly configure a model endpoint for interactive `ask`/`chat`.
 
 ## Development
 
-Core fixture suite:
-
-```bash
-node scripts/tests/run-tests.mjs
-```
-
-Install the locked development dependencies, then run syntax checks and all non-browser suites:
-
 ```bash
 npm ci
-npm run check
-npm test
+npm run check          # TypeScript build + syntax checks
+npm test               # Full non-browser test suite
+npm run test:package   # Isolated tarball CLI smoke test
+npm run test:browser   # Playwright editor browser suite (requires Chromium)
 ```
-
-The test runner supplies the installed TypeScript parser to fixture repositories. A real-project icon acceptance test remains explicitly skipped unless `GOVERN_UI_TEST_REPO` identifies the intended repository.
-
-Browser editor checks use the development Playwright dependency and Chromium:
-
-```bash
-npx playwright install chromium
-npm run test:browser
-```
-
-Alternatively, set `GOVERNUI_CHROME` to an existing Chrome executable. `GOVERNUI_PLAYWRIGHT` can identify an existing Playwright installation when development dependencies are unavailable.
-
-The tests cover fixtures and editor behavior. Application-level visual acceptance remains a separate check. CI runs all non-browser suites on Node.js 20 and 22, plus the Token editor browser suite on Node.js 22. This does not replace real-project acceptance.
 
 ## License
 
