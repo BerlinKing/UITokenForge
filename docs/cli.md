@@ -454,6 +454,24 @@ node dist/cli.js asset restore "$site" "$backup_id"
 - `status` 不写入文件。`missing` 表示缺失，可独立授权恢复。`present` 表示内容相同，不再写入。`conflict` 表示原位置已有其他内容，不会覆盖。手动恢复只核对文件内容，不证明页面已重新验收。旧版六位后缀的备份仍可核对项目和原始内容，新版另校验整份记录。
 - Skill 将命令前缀换成 `node scripts/govern.mjs`。在完整项目范围的匿名 chat 中用 `/asset inspect 名称`、`/asset delete 名称 --plan 指纹`、`/asset status 备份号` 或 `/asset restore 备份号`，不传项目目录。命令参数和详细回执保留在本地。
 
+## 契约一致性守卫与 Sweep 编译校验
+
+当项目维护了 `uitokenforge.spec/2` 规范、外部机器契约（如 `design-system.json`）或组件库导出入口时，可直接在 CI 中运行只读同步检查（存在漂移或冲突时退出码为 `2`）：
+
+```sh
+node scripts/govern.mjs verify-contract /path/to/project --spec spec.json
+node scripts/govern.mjs verify-contract /path/to/project --spec spec.json --json
+node scripts/govern.mjs sweep verify-cascade /path/to/project/src/Card.tsx --cwd /path/to/project --json
+node scripts/govern.mjs sweep gaps /path/to/project --spec spec.json --registry registry.json --json
+node scripts/govern.mjs dead-css /path/to/project --scope src/styles --json
+```
+
+- `verify-contract` 双向核对 `canonicalTokens` / `primitives` / `scopedDomains` 与 `tokenDefinitionFiles` 源码是否完全一致（零幽灵 Token、零漏登记 Token），校验 `retiredTokens` 与现有定义无交集，并同步校验外部机器契约文件与组件入口实际导出列表。
+- `sweep verify-cascade` 对单文件执行 Tailwind 编译级层叠陷阱静态检查；若宿主项目安装了 `tailwindcss`，还会用 PostCSS 实际编译工具类并校验断点与简写/长属性的输出顺序。
+- `sweep gaps` 按 `gapId` 列出 `registry.json` 中登记的合规过渡态（`gaps`）及其待回流文件路径，并核对过渡文件是否仍遵守所有红线。
+- `dead-css` 静态扫描指定范围内的零引用 CSS 类选择器与孤立 `@keyframes` 候选；若命中模板字符串或字符串拼接动态类名（如 `` `prefix-${x}` ``），会降级标记为 `needs-review`，所有结果均须人工确认后再删除。
+- `map` 与 `batch draft` 会在结果中附带 `fragileSourceTests` 预警，标出依赖 `readFileSync` / `?raw` 读取 CSS 并做类名或 Token 正则断言的脆弱测试文件（`fragile-source-test`）。
+
 ## DeepSeek Flash
 
 使用已配置的 GOVERN_UI_COMPAT_KEY，或在交互提示中隐藏输入。下列命令在工具目录内执行。官方端点的 deepseek-flash 会关闭思考模式以支持当前多轮工具协议。其他模型与端点的请求不附带该设置。

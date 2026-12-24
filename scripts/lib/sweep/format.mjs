@@ -13,10 +13,33 @@ export function formatTerminalReport(report) {
     `CSS vars: ${report.stats.cssVariablesDefined}`
   );
   lines.push("");
+  const gaps = report.gaps;
   lines.push(
     `Totals: Total=${report.totals.total}  P0=${report.totals.p0}  T0=${report.totals.t0}  ` +
-    `T1=${report.totals.t1}  T2=${report.totals.t2}  (Suppressed by registry: ${report.totals.suppressed})`
+    `T1=${report.totals.t1}  T2=${report.totals.t2}  ` +
+    `(Exceptions: ${report.totals.suppressed}${gaps && gaps.total > 0 ? `, Transitional Gaps: ${gaps.open} open / ${gaps.total} total` : ""})`
   );
+  const gov = report.governance;
+  if (gov && (gov.retiredTokensCount > 0 || gov.frozenStylesheetsCount > 0 || gov.scopedDomainsCount > 0)) {
+    if (gov.retiredTokensCount > 0 || gov.frozenStylesheetsCount > 0) {
+      lines.push(
+        `Retirement Locks: ${gov.retiredTokensCount} retired tokens guarded (resurrections: ${gov.retiredTokenResurrections}) | ` +
+        `${gov.frozenStylesheetsCount} frozen stylesheets (${gov.totalFrozenRemainingImporters} remaining importers)`
+      );
+      for (const fs of gov.frozenStylesheets ?? []) {
+        const status = !fs.exists && fs.actualImportersCount === 0
+          ? "REMOVED"
+          : `${fs.actualImportersCount}/${fs.allowedImportersCount} importers, ${fs.lineCount}${fs.maxLines != null ? `/${fs.maxLines}` : ""} lines`;
+        lines.push(`  - ${fs.path}: ${status}`);
+      }
+    }
+    if (gov.scopedDomainsCount > 0) {
+      lines.push(
+        `Scoped Domains (${gov.scopedDomainsCount}): ` +
+        gov.scopedDomains.map((d) => `${d.name}(${d.prefix}, ${d.definedTokensCount} vars, ${d.leakCount} leaks)`).join(", ")
+      );
+    }
+  }
   lines.push("");
 
   // Module Scoreboard
@@ -27,10 +50,29 @@ export function formatTerminalReport(report) {
   );
   lines.push(`  ${"-".repeat(nameWidth + 32)}`);
   for (const m of report.modules) {
-    const badge = m.total === 0 ? " [CLEAN]" : "";
+    const openGaps = m.openGaps ?? 0;
+    const badge = m.total === 0
+      ? (openGaps > 0 ? ` [OPEN GAPS: ${openGaps}]` : " [CLEAN]")
+      : (openGaps > 0 ? ` [open gaps: ${openGaps}]` : "");
     lines.push(
       `  ${pad(m.module, nameWidth)} ${pad(m.p0, 5, "right")} ${pad(m.t0, 5, "right")} ${pad(m.t1, 5, "right")} ${pad(m.t2, 5, "right")} ${pad(m.total, 7, "right")}${badge}`
     );
+  }
+
+  if (gaps && gaps.total > 0) {
+    lines.push("");
+    lines.push(
+      `Transitional Gaps (isolated from completed & exceptions — ${gaps.open} open, ${gaps.resolved} resolved, ${gaps.wontFix} wont-fix):`
+    );
+    for (const g of gaps.items) {
+      const compliance = g.compliant ? "compliant" : `${g.redlineViolations} redline violation(s)`;
+      lines.push(
+        `  - [${g.status}] ${g.id} (${g.fallbackType}, owner: ${g.owner}, ${compliance}) — ${g.missingCapability}`
+      );
+      if (g.matchedFiles.length > 0) {
+        lines.push(`      backfill paths: ${g.matchedFiles.join(", ")}`);
+      }
+    }
   }
 
   // Top Clusters by Tier
@@ -59,14 +101,53 @@ export function formatMarkdownReport(report) {
   lines.push(`- **Scope**: \`${report.scope}\``);
   lines.push(`- **Generated**: ${report.generatedAt}`);
   lines.push(`- **Files**: ${report.stats.codeFilesScanned} code, ${report.stats.cssFilesScanned} CSS`);
-  lines.push(`- **Totals**: **${report.totals.total}** (\`P0: ${report.totals.p0}\` · \`T0: ${report.totals.t0}\` · \`T1: ${report.totals.t1}\` · \`T2: ${report.totals.t2}\` · \`Suppressed: ${report.totals.suppressed}\`)`);
+  const gaps = report.gaps;
+  lines.push(
+    `- **Totals**: **${report.totals.total}** (\`P0: ${report.totals.p0}\` · \`T0: ${report.totals.t0}\` · \`T1: ${report.totals.t1}\` · \`T2: ${report.totals.t2}\` · \`Exceptions: ${report.totals.suppressed}\`${gaps && gaps.total > 0 ? ` · \`Open Gaps: ${gaps.open}/${gaps.total}\`` : ""})`
+  );
+  const gov = report.governance;
+  if (gov && (gov.retiredTokensCount > 0 || gov.frozenStylesheetsCount > 0)) {
+    lines.push(
+      `- **Retirement Locks**: \`${gov.retiredTokensCount}\` retired tokens guarded (\`${gov.retiredTokenResurrections}\` resurrections) · ` +
+      `\`${gov.frozenStylesheetsCount}\` frozen stylesheets (\`${gov.totalFrozenRemainingImporters}\` remaining importers)`
+    );
+  }
+  if (gov && gov.scopedDomainsCount > 0) {
+    lines.push(
+      `- **Scoped Domains**: ${gov.scopedDomains.map((d) => `\`${d.name}\` (\`${d.prefix}\`, ${d.definedTokensCount} vars, ${d.leakCount} leaks)`).join(" · ")}`
+    );
+  }
   lines.push("");
+  if (gov && gov.frozenStylesheets?.length > 0) {
+    lines.push("## Frozen Stylesheets");
+    lines.push("");
+    lines.push("| Stylesheet | Status | Remaining Importers | Allowlist | Lines |");
+    lines.push("| --- | --- | ---: | ---: | ---: |");
+    for (const fs of gov.frozenStylesheets) {
+      const status = !fs.exists && fs.actualImportersCount === 0 ? "Removed" : "Frozen";
+      const linesLabel = fs.maxLines != null ? `${fs.lineCount} / ${fs.maxLines}` : `${fs.lineCount}`;
+      lines.push(`| \`${fs.path}\` | ${status} | ${fs.actualImportersCount} | ${fs.allowedImportersCount} | ${linesLabel} |`);
+    }
+    lines.push("");
+  }
+  if (gaps && gaps.total > 0) {
+    lines.push("## Transitional Gaps (Isolated from Completed & Exceptions)");
+    lines.push("");
+    lines.push("| Gap ID | Status | Fallback Type | Owner | Redline Status | Backfill Paths |");
+    lines.push("| --- | --- | --- | --- | --- | --- |");
+    for (const g of gaps.items) {
+      const statusLabel = g.compliant ? "Compliant" : `${g.redlineViolations} violation(s)`;
+      const pathsLabel = g.matchedFiles.length > 0 ? g.matchedFiles.map((p) => `\`${p}\``).join(", ") : g.fallbackPaths.map((p) => `\`${p}\``).join(", ");
+      lines.push(`| \`${g.id}\` | \`${g.status}\` | \`${g.fallbackType}\` | ${g.owner} | ${statusLabel} | ${pathsLabel} |`);
+    }
+    lines.push("");
+  }
   lines.push("## Module Scoreboard");
   lines.push("");
-  lines.push("| Module | P0 | T0 | T1 | T2 | Total |");
-  lines.push("| --- | ---: | ---: | ---: | ---: | ---: |");
+  lines.push("| Module | P0 | T0 | T1 | T2 | Total | Open Gaps |");
+  lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const m of report.modules) {
-    lines.push(`| ${m.module} | ${m.p0} | ${m.t0} | ${m.t1} | ${m.t2} | **${m.total}** |`);
+    lines.push(`| ${m.module} | ${m.p0} | ${m.t0} | ${m.t1} | ${m.t2} | **${m.total}** | ${m.openGaps ?? 0} |`);
   }
 
   const tierTitles = {
@@ -141,6 +222,14 @@ export function formatHtmlDashboard(report) {
     )
     .join("\n");
 
+  const gov = report.governance;
+  const gaps = report.gaps;
+  const govMeta =
+    (gov && (gov.retiredTokensCount > 0 || gov.frozenStylesheetsCount > 0)
+      ? ` · Retired tokens guarded: ${gov.retiredTokensCount} · Frozen stylesheets: ${gov.frozenStylesheetsCount} (${gov.totalFrozenRemainingImporters} remaining importers)`
+      : "") +
+    (gaps && gaps.total > 0 ? ` · Transitional gaps: ${gaps.open} open / ${gaps.total} total` : "");
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -184,7 +273,7 @@ export function formatHtmlDashboard(report) {
 <body>
 <div class="wrap">
   <h1>UITokenForge v2 Sweep — ${escapeHtml(report.project)}</h1>
-  <div class="meta">Scope: <code>${escapeHtml(report.scope)}</code> · Generated: ${escapeHtml(report.generatedAt)} · Code files: ${report.stats.codeFilesScanned} · CSS files: ${report.stats.cssFilesScanned}</div>
+  <div class="meta">Scope: <code>${escapeHtml(report.scope)}</code> · Generated: ${escapeHtml(report.generatedAt)} · Code files: ${report.stats.codeFilesScanned} · CSS files: ${report.stats.cssFilesScanned}${escapeHtml(govMeta)}</div>
   <div class="kpi">
     <div class="kpi-box"><div class="kpi-label">Total</div><div class="kpi-val">${report.totals.total}</div></div>
     <div class="kpi-box"><div class="kpi-label">P0 Broken</div><div class="kpi-val">${report.totals.p0}</div></div>
@@ -216,4 +305,34 @@ function filterTier(tier, btn) {
 </script>
 </body>
 </html>`;
+}
+
+export function formatGapsTerminal(gapsResult) {
+  const lines = [];
+  const s = gapsResult.summary;
+  lines.push(`UITokenForge v2 Transitional Gaps — ${gapsResult.project}`);
+  lines.push(
+    `Summary: ${s.total} total (${s.open} open, ${s.resolved} resolved, ${s.wontFix} wont-fix) | ` +
+    `Compliant: ${s.compliant} | With redline violations: ${s.withRedlineViolations} | ` +
+    `Backfill files: ${s.totalBackfillFiles}`
+  );
+  if (gapsResult.gaps.length === 0) {
+    lines.push("");
+    lines.push("No matching transitional gaps found.");
+    return lines.join("\n");
+  }
+  for (const g of gapsResult.gaps) {
+    lines.push("");
+    const badge = g.compliant ? "COMPLIANT" : `REDLINE VIOLATIONS: ${g.redlineViolations}`;
+    lines.push(`[${g.status.toUpperCase()}] ${g.id} (${badge})`);
+    lines.push(`  Location:           ${g.location}`);
+    lines.push(`  Missing Capability: ${g.missingCapability}`);
+    lines.push(`  Fallback Type:      ${g.fallbackType} | Owner: ${g.owner}`);
+    if (g.resolvedBy) lines.push(`  Resolved By:        ${g.resolvedBy}`);
+    lines.push(
+      `  Backfill Paths (${g.matchedFiles.length} matched): ` +
+      (g.matchedFiles.length > 0 ? g.matchedFiles.join(", ") : `${g.fallbackPaths.join(", ")} (no files currently matched)`)
+    );
+  }
+  return lines.join("\n");
 }

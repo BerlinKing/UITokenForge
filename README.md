@@ -136,6 +136,17 @@ node scripts/govern.mjs check /path/to/frontend --baseline /tmp/govern-ui-baseli
 
 Keep the reviewed baseline with your team's records. The check compares findings and gates newly added high-confidence, high-severity findings; it does not prove design quality or replace runtime verification.
 
+## Large-repo migration playbook & CI gate
+
+For multi-module React + Tailwind migrations, see the 9-phase [Large-Repo Design System Migration Playbook](docs/migration-playbook.md) and the ready-to-use GitHub Actions workflow [examples/ci/ojo-governance-pr-gate.yml](examples/ci/ojo-governance-pr-gate.yml). Key v2 governance commands:
+
+- `node scripts/govern.mjs sweep init <repo> --out governance/` — auto-discover modules, Tailwind setup, tokens, and candidate `scopedDomains`.
+- `node scripts/govern.mjs sweep check <repo> --baseline governance/ratchet.json --spec governance/spec.json --registry governance/registry.json` — modular ratchet gate covering Tailwind 3 compile-time cascade traps, `retiredTokens` blacklists, `frozenStylesheets` monotonic-shrink locks, component override boundaries, and `scopedDomains`.
+- `node scripts/govern.mjs sweep verify-cascade <file> --cwd <repo>` — static + optional PostCSS/Tailwind compile-order verification for a single file.
+- `node scripts/govern.mjs sweep gaps <repo> --spec governance/spec.json --registry governance/registry.json` — track redline-compliant transitional fallbacks (`registry.gaps`) and generate backfill replacement lists.
+- `node scripts/govern.mjs verify-contract <repo> --spec governance/spec.json` — verify zero drift across CSS token sources, `spec.json`, `retiredTokens`, external `design-system.json`, and component entry exports.
+- `node scripts/govern.mjs dead-css <repo> [--scope <path>] [--json]` — scan zero-reference CSS class selectors and orphan `@keyframes` candidates (flagging dynamic class concatenation as `needs-review`).
+
 ## Upgrading from GovernUI
 
 The Skill is now named `ui-token-forge` and the repository is `BerlinKing/UITokenForge`. Existing installations should preserve local edits and rename the Skill directory to `ui-token-forge` before updating; the Skill metadata and invocation use the new name.

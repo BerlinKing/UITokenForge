@@ -85,6 +85,26 @@ Lite rules include:
 
 Raw length, typography, stroke, shadow, depth-effect, and motion findings are Low by default because many literal values are legitimate geometry, illustration details, or one-off media constraints. Ordinary Tailwind utilities are inventoried in the relevant foundation workbench but do not each become a finding; arbitrary values remain `token.semantic-layer-bypass` observations.
 
+### Sweep Tailwind compile-time cascade & retirement rules
+
+When running `sweep`, additional compile-time cascade traps and two-stage retirement locks are enforced:
+
+- `tailwind.container-media-order-inversion` (`P0`): flags overlapping arbitrary `@container` variants (e.g. `[@container_x_(min-width:768px)]` + `[@container_x_(min-width:1440px)]`) or mixed arbitrary `@container` and `@media` variants overriding the same CSS property/variable on the same element. Use mutually exclusive ranges (e.g. `min-width:768px and max-width:1439.98px`) so Tailwind 3 output order cannot invert breakpoints.
+- `tailwind.shorthand-resets-longhand` (`P0`): flags arbitrary CSS shorthands (`[mask:...]`, `[background:...]`, `[animation:...]`, `[border:...]`, `[outline:...]`, `[transition:...]`) combined with corresponding longhands on the same element or pseudo-element (`before:`/`after:`). Split shorthands into independent longhands.
+- `tailwind.descendant-pseudo-leak` (`T0`): flags `[&_.child]:hover:` / `[&_.child]:focus-within:` / `[&_.child]:active:` where Tailwind binds the interactive pseudo-class to the parent container (`&:hover .child`) instead of the descendant. Rewrite to `[&_.child:hover]:`.
+- `tailwind.inline-var-shadowing` (`T1`): flags non-`!important` arbitrary CSS variable overrides (`[--foo:...]`) targeting an element (or same-file child/component target) that sets `style={{ '--foo': ... }}`. Use `![--foo:...]` or move the default out of inline `style`.
+- `token.retired-resurrection` (`P0`, unexemptable): flags any reappearance of a token listed in `spec.retiredTokens` across source code, CSS definitions/references, or Tailwind config files. Cannot be suppressed by `registry.json` exceptions or grandfathered by ratchet baselines.
+- `stylesheet.frozen-unauthorized-import` (`P0`, unexemptable): flags any file outside `frozenStylesheets[].allowedImporters` importing a frozen stylesheet.
+- `stylesheet.frozen-stale-allowlist` (`T0`): flags entries in `frozenStylesheets[].allowedImporters` whose import has already been removed so the allowlist shrinks monotonically.
+- `stylesheet.frozen-max-lines-exceeded` (`P0`) / `stylesheet.frozen-control-selector` (`P0`): optional size ceiling and control visual override guard for frozen legacy stylesheets.
+- `component.visual-override-prop` (`T0`): flags passing forbidden external visual override props (`className`, `style`) or unguarded prop spreads (`{...rest}`) to standard components imported from `spec.components.packageEntries` (uses real TypeScript JSX AST so comments and closing `/>` syntax never produce false positives).
+- `component.layout-slot-pollution` (`T0`): validates that a component's controlled layout slot (e.g. `layoutClassName`) contains only positioning, sizing, margin, and flex/grid utilities; blocks color, radius, border, shadow, padding, typography, and opacity visual overrides.
+- `css.control-visual-takeover` (`T0`): flags business CSS taking over standard control visuals via descendant selectors (e.g. `.my-page button`, `.my-page [data-ds-button]`) or `!important`.
+- `css.locale-attr-hook` (`T0`): flags CSS selectors coupled to localized user-facing text attributes (e.g. `[aria-label="Submit"]`, `[title="关闭"]`, `[placeholder="Search"]`).
+- `token.scoped-domain-leak` (`T0`): flags consuming tokens belonging to a controlled secondary business domain (`spec.scopedDomains`) outside that domain's `allowedPaths`.
+- `fragile-source-test` (advisory warning in `map` / `batch draft`): flags test files combining raw source reads (`readFileSync` / `readFile` / `?raw` import) with CSS filename references or regex/string assertions on class names or tokens, recommending migration to behavioral or computed-style tests.
+- `dead-css` candidates (`dead-candidate` / `needs-review`): `govern.mjs dead-css` lists statically unreferenced CSS class selectors and orphan `@keyframes` as review-required candidates; classes matching dynamic template/string concatenation patterns (e.g. `` `prefix-${x}` ``) or computed CSS module access are downgraded to `needs-review` rather than falsely claimed safe to delete.
+
 ## Components and overlays
 
 Identify Lite owner candidates from exact primitive filenames. A same-named wrapper importing a shared primitive is an adapter. Feature names merely ending in `Dialog`, `Button`, `Input`, or a similar primitive name are not owner candidates. File names remain evidence, not proof.

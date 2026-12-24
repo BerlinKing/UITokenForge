@@ -380,6 +380,25 @@ function lifecycleActions(library) {
   return actions.sort((a, b) => order[a.action] - order[b.action] || b.confidence - a.confidence);
 }
 
+export function collectSpecTokenDeclarations(spec) {
+  const canonical = new Set(Object.keys(spec?.canonicalTokens ?? {}));
+  const primitives = new Set(spec?.primitives ? [...spec.primitives] : []);
+  const legacy = new Set(Object.keys(spec?.legacyTokens ?? {}).filter((k) => k.startsWith("--")));
+  const retired = new Set(spec?.retiredTokens ?? []);
+  const scopedDomainPrefixes = (spec?.scopedDomains ?? [])
+    .map((d) => (typeof d?.prefix === "string" ? d.prefix.trim() : ""))
+    .filter(Boolean);
+  const allActive = new Set([...canonical, ...primitives]);
+  return {
+    canonical,
+    primitives,
+    legacy,
+    retired,
+    scopedDomainPrefixes,
+    allActive,
+  };
+}
+
 export function buildTokenContract(library) {
   const targets = targetTokens(library);
   const lifecycle = lifecycleActions(library);

@@ -142,6 +142,52 @@ export async function inventoryFiles(root, extraFiles) {
   return files;
 }
 
+const KNOWN_SCOPED_DOMAIN_NAMES = [
+  "commerce", "marketing", "pricing", "billing", "promo", "campaign", "enterprise", "vip", "membership", "checkout",
+];
+
+function detectScopedDomainCandidates(files, allCssDefs) {
+  const allPaths = [...files.codeFiles, ...files.cssFiles];
+  const candidates = [];
+
+  for (const domainName of KNOWN_SCOPED_DOMAIN_NAMES) {
+    const prefix = `--${domainName}-`;
+    const matchedVars = [...allCssDefs.entries()].filter(([name]) => name.startsWith(prefix));
+    const dirPattern = new RegExp(`(^|.*/)(${domainName})/`, "i");
+    const allowedDirs = new Set();
+    for (const rel of allPaths) {
+      const m = rel.match(dirPattern);
+      if (m) {
+        allowedDirs.add(`${m[1]}${m[2]}/**`);
+      }
+    }
+
+    if (matchedVars.length === 0 && allowedDirs.size === 0) continue;
+
+    const defFiles = new Set();
+    let hasDark = false;
+    for (const [, defs] of matchedVars) {
+      for (const d of [...defs.root, ...defs.dark, ...defs.other]) {
+        defFiles.add(d.file);
+      }
+      if (defs.dark.length > 0) hasDark = true;
+    }
+
+    const allowedPaths = [...allowedDirs].sort();
+    candidates.push({
+      name: domainName,
+      prefix,
+      tokenDefinitionFiles: [...defFiles].sort(),
+      allowedPaths: allowedPaths.length > 0 ? allowedPaths : [`**/${domainName}/**`],
+      requireDark: hasDark || matchedVars.length > 0,
+      detectedTokenCount: matchedVars.length,
+      detectedDirectoryCount: allowedPaths.length,
+    });
+  }
+
+  return candidates;
+}
+
 export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) {
   const root = path.resolve(repoRoot);
   const pkg = inventoryOnly ? null : await readPackageJson(root);
@@ -185,10 +231,23 @@ export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) 
     .sort((a, b) => b.defCount - a.defCount)
     .map((s) => s.file);
 
+  const suggestedScopedDomains = detectScopedDomainCandidates(files, allCssDefs);
+  const autoScopedDomains = suggestedScopedDomains
+    .filter((d) => d.detectedTokenCount > 0)
+    .map(({ name, prefix, tokenDefinitionFiles: tdf, allowedPaths, requireDark }) => ({
+      name,
+      prefix,
+      tokenDefinitionFiles: tdf,
+      allowedPaths,
+      requireDark,
+    }));
+  const scopedDomainPrefixes = autoScopedDomains.map((d) => d.prefix);
+
   const canonicalTokens = {};
   const primitives = [];
 
   for (const [varName, defs] of [...allCssDefs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (scopedDomainPrefixes.some((p) => varName.startsWith(p))) continue;
     const sampleVal = defs.root[0]?.value ?? defs.dark[0]?.value ?? defs.other[0]?.value ?? "";
     if (!isLikelyColorVar(varName, sampleVal)) continue;
     if (isLikelyPrimitive(varName, defs)) {
@@ -246,6 +305,12 @@ export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) 
     tokenDefinitionFiles,
     detectedCanonicalColorTokens: Object.keys(canonicalTokens).length,
     detectedPrimitiveColorTokens: primitives.length,
+    suggestedScopedDomains,
+    governanceLocks: {
+      retiredTokensGuarded: 0,
+      frozenStylesheetsTracked: 0,
+      frozenRemainingImporters: 0,
+    },
   };
 
   const spec = {
@@ -258,6 +323,9 @@ export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) 
     canonicalTokens,
     primitives,
     legacyTokens: {},
+    retiredTokens: [],
+    frozenStylesheets: [],
+    scopedDomains: autoScopedDomains,
     scales: {},
     policies: {
       focusRing: "none",
@@ -265,6 +333,7 @@ export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) 
       checkDarkTheme: hasDarkTheme,
       checkTailwindPalette: twConfig.hasConfig || hasTailwindV4,
       checkUnknownTailwindTokens: Boolean(tailwindTokenPrefix),
+      checkTailwindCascade: true,
       strictCanonicalTailwind: Object.keys(canonicalTokens).length > 0 && twConfig.hasConfig,
       tailwindTokenPrefix,
       t1ColorPatterns: [],
@@ -277,6 +346,7 @@ export async function discoverProject(repoRoot, { inventoryOnly = false } = {}) 
     ignoredPaths,
     exceptions: [],
     decisions: [],
+    gaps: [],
   };
 
   return { profile, spec, registry };
@@ -312,8 +382,29 @@ export function formatInitTerminal(discovery, written = null) {
   lines.push(
     `Tokens detected: ${p.detectedCanonicalColorTokens} canonical color tokens, ${p.detectedPrimitiveColorTokens} primitives`
   );
+  const locks = p.governanceLocks ?? {
+    retiredTokensGuarded: discovery.spec.retiredTokens?.length ?? 0,
+    frozenStylesheetsTracked: discovery.spec.frozenStylesheets?.length ?? 0,
+    frozenRemainingImporters: (discovery.spec.frozenStylesheets ?? []).reduce(
+      (sum, f) => sum + (f.allowedImporters?.length ?? 0),
+      0
+    ),
+  };
+  lines.push(
+    `Retirement locks: ${locks.retiredTokensGuarded} retired tokens guarded | ` +
+    `${locks.frozenStylesheetsTracked} frozen stylesheets (${locks.frozenRemainingImporters} remaining importers)`
+  );
   if (p.tokenDefinitionFiles.length > 0) {
     lines.push(`Token definition files: ${p.tokenDefinitionFiles.slice(0, 5).join(", ")}`);
+  }
+  if (p.suggestedScopedDomains?.length > 0) {
+    lines.push("");
+    lines.push("Suggested Scoped Domains:");
+    for (const d of p.suggestedScopedDomains) {
+      lines.push(
+        `  - ${d.name} (prefix: ${d.prefix}, tokens: ${d.detectedTokenCount}, allowedPaths: ${d.allowedPaths.join(", ")})`
+      );
+    }
   }
   lines.push("");
   lines.push("Detected Modules:");

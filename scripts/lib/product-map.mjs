@@ -10,6 +10,7 @@ import { scanCssFile } from "./sweep/css-scanner.mjs";
 import { scanAstFile } from "./sweep/ast-scanner.mjs";
 import { routeFacts, linkRoutes } from "./route-facts.mjs";
 import { componentFacts } from "./component-facts.mjs";
+import { scanFragileSourceTests } from "./fragile-tests.mjs";
 import { sha } from "./utils.mjs";
 
 export const sourceLimit = 2 * 1024 * 1024;
@@ -725,12 +726,15 @@ export async function productMap(repository, options = {}) {
       evidence: routes.length || calls.length || imports.length || elements.has(file) ? "source" : "directory" };
   }).sort((a,b) => a.file.localeCompare(b.file));
   if (!entries.length) gaps.push({ file: scope, reason: "no-supported-sources" });
+  const targetCssFiles = entries.filter(e => isStyle(e.file)).map(e => e.file);
+  const fragileSourceTests = await scanFragileSourceTests(root, { targetCssFiles });
   const limitations = ["已解析的相对导入和 paths 别名为静态线索。符号路由、同名变量和目录候选仍需核对，未验证运行时状态"];
   if (scope !== ".") limitations.push("仅含指定范围及其依赖，未枚举外部调用者");
   const result = {
-    schema: "governui.map/1", project: sha(root), scope, modules, entries, gaps, limitations,
+    schema: "governui.map/1", project: sha(root), scope, modules, entries, gaps, fragileSourceTests, limitations,
     summary: { files: entries.length, pages: entries.filter(e => e.pageCandidate).length,
       routes: entries.reduce((n,e) => n + (e.role === "scope" ? e.routes.length : 0), 0), shared: entries.filter(e => e.consumers.length > 1).length,
+      fragileSourceTests: fragileSourceTests.length,
       runtimeVerified: 0 },
   };
   if (options.previous) {
@@ -759,6 +763,12 @@ export function formatMap(report) {
            ...(e.consumers.length > 1 ? [`调用方 ${e.consumers.join(", ")}`] : [])].join(" · "))];
   if (!report.delta) {
     lines.push(`未覆盖 ${report.gaps.length} 项`, ...report.gaps.slice(0, 10).map(g => `${g.file} ${g.reason}`));
+    if (report.fragileSourceTests?.length) {
+      lines.push(
+        `脆弱源码测试预警 ${report.fragileSourceTests.length} 项（fragile-source-test）`,
+        ...report.fragileSourceTests.slice(0, 10).map(w => `${w.file}:${w.line} ${w.signals.join(", ")}`)
+      );
+    }
   }
   return [...lines, ...report.limitations].join("\n");
 }

@@ -52,6 +52,8 @@ After reconnaissance, follow the foundation guide to propose the global framewor
 
 Framework confirmation and code authorization are distinct. Confirm the entire current framework once and pin its category versions and source bindings in a versioned record. Keep project-scope exclusions explicit; a module batch may use only part of the confirmed framework. Resolve required fields or remove incomplete proposals before confirmation. A new semantic or a different shared mode value requires a new revision and a consumer-impact diff. Existing product-specific values can remain explicit scoped mappings; global semantics do not require identical brand values.
 
+When a dedicated secondary business visual system (such as commercial pricing, membership, or brand marketing) genuinely requires independent semantic tokens, register it as a controlled `scopedDomains` entry in `spec.json` (`{ name, prefix, tokenDefinitionFiles?, allowedPaths[], requireDark: true }`). Secondary domain tokens still obey dual-theme coverage (`P0` if missing `.dark`) and are blocked from leaking into ordinary product modules (`T0` `token.scoped-domain-leak`).
+
 ## 4. Plan and execute bounded rounds
 
 Agree cadence before implementation:
@@ -87,6 +89,7 @@ Each active item has exactly one current receipt status:
 | `needs-decision` | 需要你确认 | A specific unresolved product choice is required; include the actual question, proposed answer and impact |
 | `excluded` | 已排除 | Outside the agreed governance scope, with evidence and reason; not repaired or deleted |
 | `exception` | 保留特例 | In-scope UI deliberately retained with owner, reason, boundaries and review trigger |
+| `transitional-gap` | 合规过渡（Gap） | Missing standard component capability tracked in `registry.json` `gaps[]` with `fallbackType`, `fallbackPaths`, `owner`, and lifecycle `status`; still obeys all redlines and is never counted in `completed` or permanent `exception` |
 | `blocked` | 暂缓／受阻 | Execution cannot proceed under current evidence, dependencies, authorization or checks; retain partial-write details |
 | `queued` | 待处理 | Not yet evaluated or approved for execution, or approved but not yet applied |
 

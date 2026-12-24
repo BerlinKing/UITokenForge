@@ -9,8 +9,11 @@ import {
   pruneBaseline,
   componentSnapshot,
   componentProject,
+  classifyLayoutSlotToken,
 } from "../lib/component-check.mjs";
 import { componentReport } from "../lib/component-ownership.mjs";
+import { sweepRepository } from "../lib/sweep/engine.mjs";
+import { SPEC_SCHEMA } from "../lib/sweep/schema.mjs";
 const fixture = "scripts/tests/fixtures/component-gate";
 const file = "scripts/tests/baselines/button.json";
 const baseline = JSON.parse(await readFile(file));
@@ -125,4 +128,151 @@ test("OC6 nested class props do not prove root ownership violations", async (t) 
   assert.equal(check.unchanged.length, 0);
   assert.equal(check.blocked.length, 0);
   assert.ok(check.review.some((item) => item.classProp === "iconClassName"));
+});
+
+test("T3 AST + CSS component boundary guards catch overrides/pollution/takeovers with 0 false positives", async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "uitokenforge-t3-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const writeFiles = async (files) => {
+    for (const [rel, content] of Object.entries(files)) {
+      const full = path.join(dir, rel);
+      await import("node:fs/promises").then((fs) => fs.mkdir(path.dirname(full), { recursive: true }));
+      await writeFile(full, content, "utf8");
+    }
+  };
+
+  await writeFiles({
+    "packages/ui/Button.css": `
+      /* Owner CSS inside ownerPaths must NOT be flagged */
+      .ds-wrap button { background: var(--color-surface); border-radius: 8px; }
+    `,
+    "src/tokens.css": `
+      :root { --color-surface: #ffffff; }
+      .dark { --color-surface: #111111; }
+    `,
+    "src/pages/BadPage.tsx": `
+      import { Button, Input as DSInput } from "@acme/ui";
+      import * as UI from "@acme/ui";
+
+      export function BadPage(rest: Record<string, unknown>) {
+        return (
+          <div>
+            <Button className="bg-red-500" />
+            <DSInput style={{ color: "var(--color-surface)" }} />
+            <UI.Button {...rest} />
+            <Button layoutClassName="w-full shrink-0 bg-red-500 p-4 rounded-xl shadow-md text-lg opacity-50" />
+          </div>
+        );
+      }
+    `,
+    "src/pages/GoodPage.tsx": `
+      import { Button } from "@acme/ui";
+
+      function LocalButton(props: any) {
+        return <button {...props} />;
+      }
+
+      export function GoodPage(props: any) {
+        // Comment mentioning <Button className="bg-red-500" {...props} /> must be ignored
+        return (
+          <div>
+            {/* <Button {...props} style={{ color: "red" }} /> */}
+            <Button variant="primary" />
+            <Button layoutClassName="w-full shrink-0 ml-auto md:col-span-2 self-end" />
+            <button className="p-4 bg-red-500" {...props}>Native</button>
+            <LocalButton className="p-4" {...props}>Local</LocalButton>
+          </div>
+        );
+      }
+    `,
+    "src/pages/BadPage.css": `
+      .my-page button { background: var(--color-surface); }
+      .my-page [data-ds-button] { border-radius: 99px; }
+      button { color: var(--color-surface) !important; }
+      .toolbar [aria-label="Submit"] { display: none; }
+      .modal [title="关闭"] { opacity: 0.5; }
+    `,
+    "src/pages/GoodPage.css": `
+      /* Pure layout positioning on button is allowed */
+      .my-page button { margin-left: auto; width: 100%; }
+      /* State/presence attributes are NOT locale copy hooks */
+      .panel [aria-hidden="true"] { display: none; }
+      .panel [aria-label] { cursor: pointer; }
+      .panel [data-state="open"] { display: block; }
+    `,
+  });
+
+  // Direct unit checks on layout token classifier
+  assert.equal(classifyLayoutSlotToken("w-full").allowed, true);
+  assert.equal(classifyLayoutSlotToken("shrink-0").allowed, true);
+  assert.equal(classifyLayoutSlotToken("ml-auto").allowed, true);
+  assert.equal(classifyLayoutSlotToken("md:col-span-2").allowed, true);
+  assert.equal(classifyLayoutSlotToken("bg-red-500").allowed, false);
+  assert.equal(classifyLayoutSlotToken("p-4").allowed, false);
+  assert.equal(classifyLayoutSlotToken("rounded-xl").allowed, false);
+
+  const spec = {
+    schema: SPEC_SCHEMA,
+    project: "t3-test",
+    version: "2.0",
+    tokenDefinitionFiles: ["src/tokens.css"],
+    canonicalTokens: {
+      "--color-surface": { property: "background", requireDark: true },
+    },
+    components: {
+      packageEntries: ["@acme/ui"],
+      forbiddenVisualProps: ["className", "style"],
+      layoutProp: "layoutClassName",
+      forbidSpreadBypass: true,
+      ownerPaths: ["packages/ui/**"],
+    },
+    policies: {
+      checkDarkTheme: true,
+      checkTailwindPalette: false,
+      checkTailwindCascade: false,
+      checkComponentOverrides: true,
+      checkLocaleAttrHook: true,
+    },
+  };
+
+  const report = await sweepRepository(dir, { specObject: spec });
+  const byRule = (ruleId) => report.findings.filter((f) => f.ruleId === ruleId);
+
+  // True positives in BadPage.tsx
+  const overrideProps = byRule("component.visual-override-prop");
+  assert.equal(overrideProps.length, 3);
+  assert.ok(overrideProps.every((f) => f.tier === "T0" && f.file === "src/pages/BadPage.tsx"));
+  assert.ok(overrideProps.some((f) => f.value === "<Button className>"));
+  assert.ok(overrideProps.some((f) => f.value === "<DSInput style>"));
+  assert.ok(overrideProps.some((f) => f.value === "<UI.Button {...rest}>"));
+
+  const slotPollutions = byRule("component.layout-slot-pollution");
+  assert.equal(slotPollutions.length, 1);
+  assert.equal(slotPollutions[0].tier, "T0");
+  assert.equal(slotPollutions[0].file, "src/pages/BadPage.tsx");
+  assert.match(slotPollutions[0].value, /bg-red-500/);
+  assert.match(slotPollutions[0].value, /p-4/);
+  assert.match(slotPollutions[0].value, /rounded-xl/);
+  assert.match(slotPollutions[0].value, /shadow-md/);
+  assert.match(slotPollutions[0].value, /text-lg/);
+  assert.match(slotPollutions[0].value, /opacity-50/);
+  assert.ok(!slotPollutions[0].value.includes("w-full"));
+  assert.ok(!slotPollutions[0].value.includes("shrink-0"));
+
+  // True positives in BadPage.css
+  const takeovers = byRule("css.control-visual-takeover");
+  assert.equal(takeovers.length, 3);
+  assert.ok(takeovers.every((f) => f.tier === "T0" && f.file === "src/pages/BadPage.css"));
+
+  const localeHooks = byRule("css.locale-attr-hook");
+  assert.equal(localeHooks.length, 2);
+  assert.ok(localeHooks.every((f) => f.tier === "T0" && f.file === "src/pages/BadPage.css"));
+  assert.ok(localeHooks.some((f) => f.value === '[aria-label="Submit"]'));
+  assert.ok(localeHooks.some((f) => f.value === '[title="关闭"]'));
+
+  // Zero false positives in GoodPage.tsx, GoodPage.css, and packages/ui/Button.css
+  assert.equal(report.findings.filter((f) => f.file === "src/pages/GoodPage.tsx").length, 0);
+  assert.equal(report.findings.filter((f) => f.file === "src/pages/GoodPage.css").length, 0);
+  assert.equal(report.findings.filter((f) => f.file === "packages/ui/Button.css").length, 0);
 });

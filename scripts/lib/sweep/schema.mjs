@@ -23,6 +23,17 @@ export const VALID_FOCUS_POLICIES = new Set([
   "require-token",
 ]);
 
+export const VALID_GAP_FALLBACK_TYPES = new Set([
+  "nearest-component",
+  "atomic-token-local",
+]);
+
+export const VALID_GAP_STATUSES = new Set([
+  "open",
+  "resolved",
+  "wont-fix",
+]);
+
 export function globToRegExp(pattern) {
   const normalized = String(pattern).replace(/\\/g, "/").trim();
   let regex = "^";
@@ -141,6 +152,223 @@ export function validateSpec(raw) {
     }
   }
 
+  const retiredTokens = [];
+  if (raw.retiredTokens != null) {
+    if (!Array.isArray(raw.retiredTokens)) {
+      errors.push("spec.retiredTokens must be an array of strings");
+    } else {
+      const seen = new Set();
+      for (const item of raw.retiredTokens) {
+        if (typeof item === "string" && item.trim()) {
+          const clean = item.trim();
+          if (!seen.has(clean)) {
+            seen.add(clean);
+            retiredTokens.push(clean);
+          }
+        } else {
+          errors.push(`spec.retiredTokens entry "${item}" must be a non-empty string`);
+        }
+      }
+    }
+  }
+
+  const frozenStylesheets = [];
+  if (raw.frozenStylesheets != null) {
+    if (!Array.isArray(raw.frozenStylesheets)) {
+      errors.push("spec.frozenStylesheets must be an array");
+    } else {
+      for (const [idx, entry] of raw.frozenStylesheets.entries()) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          errors.push(`spec.frozenStylesheets[${idx}] must be an object`);
+          continue;
+        }
+        if (typeof entry.path !== "string" || !entry.path.trim()) {
+          errors.push(`spec.frozenStylesheets[${idx}].path must be a non-empty string`);
+          continue;
+        }
+        if (!Array.isArray(entry.allowedImporters)) {
+          errors.push(`spec.frozenStylesheets[${idx}].allowedImporters must be an array of paths`);
+          continue;
+        }
+        const normalizedPath = entry.path.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+        const allowedImporters = [];
+        const seenImporters = new Set();
+        for (const imp of entry.allowedImporters) {
+          if (typeof imp !== "string" || !imp.trim()) {
+            errors.push(`spec.frozenStylesheets[${idx}].allowedImporters contains invalid entry "${imp}"`);
+            continue;
+          }
+          const cleanImp = imp.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+          if (!seenImporters.has(cleanImp)) {
+            seenImporters.add(cleanImp);
+            allowedImporters.push(cleanImp);
+          }
+        }
+        let maxLines = null;
+        if (entry.maxLines != null) {
+          if (typeof entry.maxLines !== "number" || !Number.isInteger(entry.maxLines) || entry.maxLines < 0) {
+            errors.push(`spec.frozenStylesheets[${idx}].maxLines must be a non-negative integer`);
+          } else {
+            maxLines = entry.maxLines;
+          }
+        }
+        let allowedControlSelectors = null;
+        if (entry.allowedControlSelectors != null) {
+          if (!Array.isArray(entry.allowedControlSelectors)) {
+            errors.push(`spec.frozenStylesheets[${idx}].allowedControlSelectors must be an array of strings`);
+          } else {
+            allowedControlSelectors = entry.allowedControlSelectors.map((s) => String(s).trim()).filter(Boolean);
+          }
+        }
+        frozenStylesheets.push({
+          path: normalizedPath,
+          allowedImporters,
+          maxLines,
+          forbidNewControlSelectors: Boolean(entry.forbidNewControlSelectors),
+          allowedControlSelectors,
+        });
+      }
+    }
+  }
+
+  const scopedDomains = [];
+  if (raw.scopedDomains != null) {
+    if (!Array.isArray(raw.scopedDomains)) {
+      errors.push("spec.scopedDomains must be an array");
+    } else {
+      const seenDomainNames = new Set();
+      for (const [idx, domain] of raw.scopedDomains.entries()) {
+        if (!domain || typeof domain !== "object" || Array.isArray(domain)) {
+          errors.push(`spec.scopedDomains[${idx}] must be an object`);
+          continue;
+        }
+        if (typeof domain.name !== "string" || !domain.name.trim()) {
+          errors.push(`spec.scopedDomains[${idx}].name must be a non-empty string`);
+          continue;
+        }
+        if (typeof domain.prefix !== "string" || !domain.prefix.trim().startsWith("--")) {
+          errors.push(`spec.scopedDomains[${idx}].prefix must start with "--"`);
+          continue;
+        }
+        if (!Array.isArray(domain.allowedPaths) || domain.allowedPaths.length === 0) {
+          errors.push(`spec.scopedDomains[${idx}].allowedPaths must be a non-empty array of path globs`);
+          continue;
+        }
+        if (domain.tokenDefinitionFiles != null && !Array.isArray(domain.tokenDefinitionFiles)) {
+          errors.push(`spec.scopedDomains[${idx}].tokenDefinitionFiles must be an array of paths`);
+          continue;
+        }
+        const name = domain.name.trim();
+        if (seenDomainNames.has(name)) {
+          errors.push(`spec.scopedDomains contains duplicate name "${name}"`);
+          continue;
+        }
+        seenDomainNames.add(name);
+        const allowedPaths = domain.allowedPaths
+          .map((p) => (typeof p === "string" ? p.trim().replace(/\\/g, "/").replace(/^\.\//, "") : ""))
+          .filter(Boolean);
+        if (allowedPaths.length === 0) {
+          errors.push(`spec.scopedDomains[${idx}].allowedPaths contains no valid path globs`);
+          continue;
+        }
+        const tokenDefinitionFiles = Array.isArray(domain.tokenDefinitionFiles)
+          ? domain.tokenDefinitionFiles
+              .map((p) => (typeof p === "string" ? p.trim().replace(/\\/g, "/").replace(/^\.\//, "") : ""))
+              .filter(Boolean)
+          : [];
+        scopedDomains.push({
+          name,
+          prefix: domain.prefix.trim(),
+          tokenDefinitionFiles,
+          allowedPaths,
+          requireDark: domain.requireDark !== false,
+        });
+      }
+    }
+  }
+
+  let components = null;
+  if (raw.components != null) {
+    if (typeof raw.components !== "object" || Array.isArray(raw.components)) {
+      errors.push("spec.components must be an object");
+    } else {
+      const c = raw.components;
+      if (c.packageEntries != null && !Array.isArray(c.packageEntries)) {
+        errors.push("spec.components.packageEntries must be an array of strings");
+      }
+      if (c.componentNames != null && !Array.isArray(c.componentNames)) {
+        errors.push("spec.components.componentNames must be an array of strings");
+      }
+      if (c.forbiddenVisualProps != null && !Array.isArray(c.forbiddenVisualProps)) {
+        errors.push("spec.components.forbiddenVisualProps must be an array of strings");
+      }
+      if (c.layoutProp != null && typeof c.layoutProp !== "string") {
+        errors.push("spec.components.layoutProp must be a string");
+      }
+      if (c.allowedLayoutClassPatterns != null && !Array.isArray(c.allowedLayoutClassPatterns)) {
+        errors.push("spec.components.allowedLayoutClassPatterns must be an array of regex strings");
+      }
+      if (c.controlSelectors != null && !Array.isArray(c.controlSelectors)) {
+        errors.push("spec.components.controlSelectors must be an array of strings");
+      }
+      if (c.ownerPaths != null && !Array.isArray(c.ownerPaths)) {
+        errors.push("spec.components.ownerPaths must be an array of glob strings");
+      }
+      components = {
+        packageEntries: Array.isArray(c.packageEntries)
+          ? c.packageEntries.map((s) => String(s).trim()).filter(Boolean)
+          : [],
+        componentNames: Array.isArray(c.componentNames)
+          ? c.componentNames.map((s) => String(s).trim()).filter(Boolean)
+          : [],
+        forbiddenVisualProps: Array.isArray(c.forbiddenVisualProps)
+          ? c.forbiddenVisualProps.map((s) => String(s).trim()).filter(Boolean)
+          : ["className", "style"],
+        layoutProp: typeof c.layoutProp === "string" && c.layoutProp.trim() ? c.layoutProp.trim() : null,
+        allowedLayoutClassPatterns: Array.isArray(c.allowedLayoutClassPatterns)
+          ? c.allowedLayoutClassPatterns.map((s) => String(s).trim()).filter(Boolean)
+          : [],
+        forbidSpreadBypass: c.forbidSpreadBypass !== false,
+        controlSelectors: Array.isArray(c.controlSelectors)
+          ? c.controlSelectors.map((s) => String(s).trim()).filter(Boolean)
+          : [],
+        ownerPaths: Array.isArray(c.ownerPaths)
+          ? c.ownerPaths.map((s) => String(s).trim()).filter(Boolean)
+          : [],
+      };
+    }
+  }
+
+  let contractSync = null;
+  if (raw.contractSync != null) {
+    if (typeof raw.contractSync !== "object" || Array.isArray(raw.contractSync)) {
+      errors.push("spec.contractSync must be an object");
+    } else {
+      const cs = raw.contractSync;
+      if (cs.machineContractFile != null && typeof cs.machineContractFile !== "string") {
+        errors.push("spec.contractSync.machineContractFile must be a string");
+      }
+      if (cs.componentEntryFiles != null && !Array.isArray(cs.componentEntryFiles)) {
+        errors.push("spec.contractSync.componentEntryFiles must be an array of file paths");
+      }
+      if (cs.ignoreUnregisteredCssVars != null && !Array.isArray(cs.ignoreUnregisteredCssVars)) {
+        errors.push("spec.contractSync.ignoreUnregisteredCssVars must be an array of strings");
+      }
+      contractSync = {
+        machineContractFile:
+          typeof cs.machineContractFile === "string" && cs.machineContractFile.trim()
+            ? cs.machineContractFile.trim().replace(/\\/g, "/").replace(/^\.\//, "")
+            : null,
+        componentEntryFiles: Array.isArray(cs.componentEntryFiles)
+          ? cs.componentEntryFiles.map((s) => String(s).trim().replace(/\\/g, "/").replace(/^\.\//, "")).filter(Boolean)
+          : [],
+        ignoreUnregisteredCssVars: Array.isArray(cs.ignoreUnregisteredCssVars)
+          ? cs.ignoreUnregisteredCssVars.map((s) => String(s).trim()).filter(Boolean)
+          : [],
+      };
+    }
+  }
+
   const modules = [];
   if (raw.modules != null) {
     if (!Array.isArray(raw.modules)) {
@@ -168,6 +396,9 @@ export function validateSpec(raw) {
     checkDarkTheme: policiesRaw.checkDarkTheme !== false,
     checkTailwindPalette: policiesRaw.checkTailwindPalette !== false,
     checkUnknownTailwindTokens: policiesRaw.checkUnknownTailwindTokens !== false,
+    checkTailwindCascade: policiesRaw.checkTailwindCascade !== false,
+    checkComponentOverrides: policiesRaw.checkComponentOverrides !== false,
+    checkLocaleAttrHook: policiesRaw.checkLocaleAttrHook !== false,
     strictCanonicalTailwind: Boolean(policiesRaw.strictCanonicalTailwind),
     tailwindTokenPrefix: typeof policiesRaw.tailwindTokenPrefix === "string" ? policiesRaw.tailwindTokenPrefix : "color-",
     t1ColorPatterns: Array.isArray(policiesRaw.t1ColorPatterns) ? policiesRaw.t1ColorPatterns : [],
@@ -187,6 +418,11 @@ export function validateSpec(raw) {
       canonicalTokens,
       primitives,
       legacyTokens,
+      retiredTokens,
+      frozenStylesheets,
+      scopedDomains,
+      components,
+      contractSync,
       scales: raw.scales && typeof raw.scales === "object" ? raw.scales : {},
       policies,
     },
@@ -204,6 +440,7 @@ export function validateRegistry(raw) {
         ignoredPaths: [],
         exceptions: [],
         decisions: [],
+        gaps: [],
       },
     };
   }
@@ -223,6 +460,73 @@ export function validateRegistry(raw) {
   if (raw.decisions != null && !Array.isArray(raw.decisions)) {
     errors.push("registry.decisions must be an array");
   }
+
+  const gaps = [];
+  if (raw.gaps != null) {
+    if (!Array.isArray(raw.gaps)) {
+      errors.push("registry.gaps must be an array");
+    } else {
+      const seenGapIds = new Set();
+      for (const [idx, g] of raw.gaps.entries()) {
+        if (!g || typeof g !== "object" || Array.isArray(g)) {
+          errors.push(`registry.gaps[${idx}] must be an object`);
+          continue;
+        }
+        if (typeof g.id !== "string" || !g.id.trim()) {
+          errors.push(`registry.gaps[${idx}].id must be a non-empty string`);
+          continue;
+        }
+        const id = g.id.trim();
+        if (seenGapIds.has(id)) {
+          errors.push(`registry.gaps contains duplicate id "${id}"`);
+          continue;
+        }
+        seenGapIds.add(id);
+
+        if (typeof g.location !== "string" || !g.location.trim()) {
+          errors.push(`registry.gaps[${idx}].location must be a non-empty string`);
+        }
+        if (typeof g.missingCapability !== "string" || !g.missingCapability.trim()) {
+          errors.push(`registry.gaps[${idx}].missingCapability must be a non-empty string`);
+        }
+        if (!VALID_GAP_FALLBACK_TYPES.has(g.fallbackType)) {
+          errors.push(
+            `registry.gaps[${idx}].fallbackType "${g.fallbackType}" must be "nearest-component" or "atomic-token-local"`
+          );
+        }
+        if (!Array.isArray(g.fallbackPaths) || g.fallbackPaths.length === 0) {
+          errors.push(`registry.gaps[${idx}].fallbackPaths must be a non-empty array of file paths/globs`);
+        }
+        if (typeof g.owner !== "string" || !g.owner.trim()) {
+          errors.push(`registry.gaps[${idx}].owner must be a non-empty string`);
+        }
+        if (!VALID_GAP_STATUSES.has(g.status)) {
+          errors.push(`registry.gaps[${idx}].status "${g.status}" must be "open", "resolved", or "wont-fix"`);
+        }
+        if (g.resolvedBy != null && typeof g.resolvedBy !== "string") {
+          errors.push(`registry.gaps[${idx}].resolvedBy must be a string when present`);
+        }
+
+        const fallbackPaths = Array.isArray(g.fallbackPaths)
+          ? g.fallbackPaths
+              .map((p) => (typeof p === "string" ? p.trim().replace(/\\/g, "/").replace(/^\.\//, "") : ""))
+              .filter(Boolean)
+          : [];
+
+        gaps.push({
+          id,
+          location: typeof g.location === "string" ? g.location.trim() : "",
+          missingCapability: typeof g.missingCapability === "string" ? g.missingCapability.trim() : "",
+          fallbackType: g.fallbackType,
+          fallbackPaths,
+          owner: typeof g.owner === "string" ? g.owner.trim() : "",
+          status: g.status,
+          ...(typeof g.resolvedBy === "string" && g.resolvedBy.trim() ? { resolvedBy: g.resolvedBy.trim() } : {}),
+        });
+      }
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,
@@ -232,6 +536,7 @@ export function validateRegistry(raw) {
       ignoredPaths: Array.isArray(raw.ignoredPaths) ? raw.ignoredPaths : [],
       exceptions: Array.isArray(raw.exceptions) ? raw.exceptions : [],
       decisions: Array.isArray(raw.decisions) ? raw.decisions : [],
+      gaps,
     },
   };
 }
