@@ -1,0 +1,57 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "ui-token-forge",
+  "version": "0.1.0",
+  "description": "Static UI governance for design tokens, component boundaries, and large-scale Tailwind CSS migrations.",
+  "author": {
+    "name": "Bailin Kang",
+    "email": "kangbailin@gmail.com",
+    "url": "https://kangbailin.com"
+  },
+  "homepage": "https://github.com/BerlinKing/UITokenForge",
+  "repository": "https://github.com/BerlinKing/UITokenForge",
+  "license": "MIT",
+  "keywords": [
+    "design-tokens",
+    "design-system",
+    "tailwind",
+    "css",
+    "ui-governance",
+    "frontend",
+    "static-analysis",
+    "dark-mode"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "UITokenForge",
+        "shortDescription": "Static UI & token governance",
+        "longDescription": "UITokenForge brings deterministic static UI governance to frontend repositories using TypeScript AST and PostCSS without executing target code. Map product modules, enforce canonical semantic tokens and .dark theme parity, guard Tailwind 3 compile-time cascade traps, block retired token resurrection and component boundary overrides, and lock per-module UI debt with ratchet.json PR baselines.",
+        "developerName": "Bailin Kang",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Static design token & dark-mode audit",
+          "Tailwind 3 cascade trap verification",
+          "Component boundary & retired token locks",
+          "Per-module ratchet PR gate & offline HTML workbench"
+        ],
+        "websiteURL": "https://kangbailin.com",
+        "supportURL": "https://github.com/BerlinKing/UITokenForge/issues",
+        "defaultPrompt": [
+          "Audit design tokens and dark-mode parity in this repo.",
+          "Check my recent git diff for UI token drift or cascade traps.",
+          "Initialize a ratchet governance baseline for our frontend modules."
+        ],
+        "brandColor": "#C75C28",
+        "brandColorDark": "#E06D32",
+        "composerIcon": "./assets/plugin/icon.png",
+        "composerIconDark": "./assets/plugin/icon-dark.png",
+        "logo": "./assets/plugin/logo.png",
+        "logoDark": "./assets/plugin/logo-dark.png"
+      },
+      "publication": {
+        "release_notes": "Initial public release of UITokenForge: static design token governance, Tailwind 3 cascade guards, component boundary checks, and per-module ratchet baselines."
+      }
+    }
+  }
+}

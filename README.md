@@ -119,7 +119,16 @@ node dist/cli.js components scripts/tests/fixtures/component-gate \
 - 9-phase React + Tailwind migration guide, cascade trap cheat sheet, `scopedDomains` vs `gaps` decision tree, and fragile test refactoring examples: [docs/migration-playbook.md](docs/migration-playbook.md).
 - Copy-pasteable GitHub Actions PR gate workflow (`verify-contract` + `changes` + `sweep check` + `sweep gaps` + PR burn-down summary): [examples/ci/ojo-governance-pr-gate.yml](examples/ci/ojo-governance-pr-gate.yml).
 
-## Install as a Codex Skill
+## Install as a Codex Plugin or Skill
+
+### Option 1: Codex Plugin Marketplace (Recommended)
+
+```bash
+codex plugin marketplace add BerlinKing/UITokenForge
+codex plugin add ui-token-forge@boilingworks
+```
+
+### Option 2: Manual Codex Skill Install
 
 ```bash
 git clone https://github.com/BerlinKing/UITokenForge.git "${CODEX_HOME:-$HOME/.codex}/skills/ui-token-forge"
