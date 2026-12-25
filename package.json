@@ -20,7 +20,8 @@
     "start": "node dist/cli.js",
     "prestart": "npm run build",
     "test:package": "node scripts/tests/package-smoke.mjs",
-    "pack:codex-plugin": "npm run build && node scripts/build-codex-plugin.mjs"
+    "sync:skill": "node scripts/sync-skill.mjs",
+    "pack:codex-plugin": "npm run sync:skill && npm run build && node scripts/build-codex-plugin.mjs"
   },
   "devDependencies": {
     "@types/node": "20.19.39",

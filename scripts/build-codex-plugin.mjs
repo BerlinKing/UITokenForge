@@ -122,12 +122,13 @@ await cp(path.join(root, "assets"), path.join(skillDir, "assets"), {
   filter: (src) => !src.includes(`${path.sep}assets${path.sep}plugin`),
 });
 
-// Copy scripts excluding scripts/tests and build-codex-plugin.mjs
+// Copy scripts excluding scripts/tests and build/sync helpers
 await cp(path.join(root, "scripts"), path.join(skillDir, "scripts"), {
   recursive: true,
   filter: (src) =>
     !src.includes(`${path.sep}scripts${path.sep}tests`) &&
-    !src.endsWith(`${path.sep}build-codex-plugin.mjs`),
+    !src.endsWith(`${path.sep}build-codex-plugin.mjs`) &&
+    !src.endsWith(`${path.sep}sync-skill.mjs`),
 });
 
 // 4. Bundle pure-JS runtime dependencies so the plugin works out-of-the-box without npm install
